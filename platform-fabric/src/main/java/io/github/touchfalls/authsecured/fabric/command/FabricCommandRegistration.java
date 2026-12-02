@@ -3,6 +3,7 @@ package io.github.touchfalls.authsecured.fabric.command;
 import io.github.touchfalls.authsecured.bootstrap.AdminOperations;
 import io.github.touchfalls.authsecured.domain.auth.TemporaryPasswordReset;
 import io.github.touchfalls.authsecured.fabric.AuthSecuredFabricMod;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Channel;
 import io.github.touchfalls.authsecured.ports.UnifiedCommandExecutor;
 import io.github.touchfalls.authsecured.util.SecretRedactor;
 import com.mojang.brigadier.CommandDispatcher;
@@ -149,6 +150,20 @@ public final class FabricCommandRegistration {
         root.then(Commands.literal("doctor")
                 .requires(source -> permitted(mod, source, "doctor", 3))
                 .executes(context -> completeLines(mod, context.getSource(), operations(mod).doctor())));
+        root.then(Commands.literal("notifications")
+                .requires(source -> permitted(mod, source, "notifications", 3))
+                .executes(context -> {
+                    send(context.getSource(), message(mod, "messages.admin-notifications-usage",
+                            "&e/authadmin notifications test [discord|telegram]"));
+                    return 1;
+                })
+                .then(Commands.literal("test")
+                        .executes(context -> completeLines(mod, context.getSource(),
+                                operations(mod).testNotifications(List.of(Channel.values()))))
+                        .then(Commands.literal("discord").executes(context -> completeLines(mod, context.getSource(),
+                                operations(mod).testNotifications(List.of(Channel.DISCORD)))))
+                        .then(Commands.literal("telegram").executes(context -> completeLines(mod, context.getSource(),
+                                operations(mod).testNotifications(List.of(Channel.TELEGRAM)))))));
         root.then(Commands.literal("reload")
                 .requires(source -> permitted(mod, source, "reload", 3))
                 .executes(context -> {

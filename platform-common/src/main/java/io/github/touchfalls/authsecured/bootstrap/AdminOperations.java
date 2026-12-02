@@ -2,6 +2,9 @@ package io.github.touchfalls.authsecured.bootstrap;
 
 import io.github.touchfalls.authsecured.domain.auth.TemporaryPasswordReset;
 import io.github.touchfalls.authsecured.domain.security.AuditEntry;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Channel;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Status;
 import io.github.touchfalls.authsecured.util.UsernameNormalizer;
 
 import java.time.ZoneId;
@@ -131,21 +134,17 @@ public final class AdminOperations {
                             "Several players share one local address. If a proxy is in front of this server, "
                                     + "enable IP forwarding (Velocity modern forwarding or BungeeCord ip_forward), "
                                     + "or IP limits and sessions apply to all of them together."));
-            boolean notificationEnabled = container.getConfigManager().getBoolean(
-                    "notifications.login-failures.enabled", false);
-            boolean discordTarget = container.getConfigManager().getBoolean(
-                    "notifications.discord.enabled", true)
-                    && hasAnyValue("notifications.discord.webhook-url",
-                    "notifications.discord.webhook-url-env");
-            boolean telegramTarget = container.getConfigManager().getBoolean(
-                    "notifications.telegram.enabled", true)
-                    && hasAnyValue("notifications.telegram.bot-token", "notifications.telegram.bot-token-env")
-                    && hasAnyValue("notifications.telegram.chat-id", "notifications.telegram.chat-id-env");
-            boolean notificationTarget = discordTarget || telegramTarget;
-            addCheck(lines, !notificationEnabled || notificationTarget,
-                    message("messages.admin-doctor-alerts-ok", "Login alerts"),
-                    message("messages.admin-doctor-alerts-fail",
-                            "Alerts are enabled but neither Discord nor Telegram is configured"));
+            WebhookSecurityNotifier notifier = container.getSecurityNotifier();
+            for (Channel channel : Channel.values()) {
+                Status status = notifier.status(channel);
+                String detail = notificationMessage(channel, status, 0);
+                addCheck(lines, status == Status.DISABLED || status == Status.READY, detail, detail);
+            }
+            if (notifier.isEnabled() && notifier.status(Channel.DISCORD) == Status.DISABLED
+                    && notifier.status(Channel.TELEGRAM) == Status.DISABLED) {
+                addCheck(lines, false, "", message("messages.admin-notifications-no-channels",
+                        "Login alerts are enabled. Enable at least one notification channel."));
+            }
             addCheck(lines, container.getSecurityService().isAuditEnabled(),
                     message("messages.admin-doctor-audit-ok", "Audit logging"),
                     message("messages.admin-doctor-audit-fail", "Audit logging is disabled"));
@@ -154,6 +153,28 @@ public final class AdminOperations {
                     : message("messages.admin-doctor-healthy", "&aDoctor found no critical problems."));
             return List.copyOf(lines);
         });
+    }
+
+    public CompletableFuture<List<String>> testNotifications(List<Channel> channels) {
+        return container.getSecurityNotifier().test(channels).thenApply(results -> results.stream()
+                .map(result -> notificationMessage(result.channel(), result.status(), result.httpStatus()))
+                .toList());
+    }
+
+    private String notificationMessage(Channel channel, Status status, int httpStatus) {
+        String fallback = switch (status) {
+            case DISABLED -> "&7[{channel}] Disabled.";
+            case MISSING -> "&c[{channel}] Missing configuration.";
+            case INVALID -> "&c[{channel}] Invalid configuration.";
+            case READY -> "&7[{channel}] Configured. Use /authadmin notifications test to verify delivery.";
+            case SENT -> "&a[{channel}] Test message delivered.";
+            case HTTP_ERROR -> "&c[{channel}] Delivery failed (HTTP {code}).";
+            case API_ERROR -> "&c[{channel}] The API did not confirm delivery.";
+            case CONNECTION_ERROR -> "&c[{channel}] Connection failed or timed out.";
+            case RATE_LIMITED -> "&e[{channel}] Wait 10 seconds between test sends.";
+        };
+        return message("messages.admin-notifications-" + status.name().toLowerCase(Locale.ROOT).replace('_', '-'),
+                fallback, Map.of("channel", channel.label(), "code", Integer.toString(httpStatus)));
     }
 
     public CompletableFuture<List<String>> audit(int limit, String username) {
@@ -297,10 +318,5 @@ public final class AdminOperations {
 
     private static String color(boolean healthy) {
         return healthy ? "§a" : "§c";
-    }
-
-    private boolean hasAnyValue(String directPath, String environmentPath) {
-        return !container.getConfigManager().getString(directPath, "").isBlank()
-                || !container.getConfigManager().getString(environmentPath, "").isBlank();
     }
 }

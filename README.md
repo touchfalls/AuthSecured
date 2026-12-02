@@ -110,6 +110,7 @@ target different server APIs.
 | `/2fa` | `/2fa enable`, `/2fa confirm <code>`, `/2fa disable <code>`, `/2fa status`; after `/login`, `/2fa <code>` finishes the login | everyone |
 | `/authadmin status` | show service and database state | `authsecured.admin.status` / level 2 |
 | `/authadmin doctor` | run configuration diagnostics | `authsecured.admin.doctor` / level 3 |
+| `/authadmin notifications test [discord\|telegram]` | send a test message and report delivery | `authsecured.admin.notifications` / level 3 |
 | `/authadmin reload` | reload runtime configuration | `authsecured.admin.reload` / level 3 |
 | `/authadmin session gettimeout` | show the active session timeout | `authsecured.admin.session` / level 3 |
 | `/authadmin session settimeout <seconds>` | change timeout for new sessions immediately | `authsecured.admin.session` / level 3 |
@@ -128,6 +129,10 @@ desired `notifications.discord.enabled` or `notifications.telegram.enabled`
 channel. Credentials can be entered directly in `config.yml`, or more safely
 through `AUTHSECURED_DISCORD_WEBHOOK`, `AUTHSECURED_TELEGRAM_BOT_TOKEN`, and
 `AUTHSECURED_TELEGRAM_CHAT_ID`. Restart after changing notification endpoints.
+Run `/authadmin doctor` to see the active configuration for each channel. Run
+`/authadmin notifications test` to check delivery to both channels, or add
+`discord` or `telegram` to test one. Each server allows one test send every
+10 seconds. Put direct Telegram chat IDs in quotes in `config.yml`.
 
 Audit and expired-session cleanup runs off the server thread at the configured
 interval. `logging.audit.retention-days` controls how long audit rows remain.

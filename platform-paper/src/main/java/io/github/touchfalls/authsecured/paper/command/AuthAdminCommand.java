@@ -2,6 +2,7 @@ package io.github.touchfalls.authsecured.paper.command;
 
 import io.github.touchfalls.authsecured.bootstrap.AdminOperations;
 import io.github.touchfalls.authsecured.bootstrap.DependencyContainer;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Channel;
 import io.github.touchfalls.authsecured.domain.auth.TemporaryPasswordReset;
 import io.github.touchfalls.authsecured.paper.scheduler.PaperScheduler;
 import net.md_5.bungee.api.chat.ClickEvent;
@@ -27,7 +28,7 @@ import java.util.function.Function;
 public final class AuthAdminCommand implements TabExecutor {
 
     private static final List<String> SUBCOMMANDS = List.of(
-            "status", "doctor", "reload", "session", "audit", "unlock", "unregister", "resetpassword");
+            "status", "doctor", "notifications", "reload", "session", "audit", "unlock", "unregister", "resetpassword");
 
     private final DependencyContainer container;
     private final AdminOperations operations;
@@ -57,6 +58,7 @@ public final class AuthAdminCommand implements TabExecutor {
         switch (subCommand) {
             case "status" -> operations.status().whenComplete((lines, error) -> sendResult(sender, lines, error));
             case "doctor" -> operations.doctor().whenComplete((lines, error) -> sendResult(sender, lines, error));
+            case "notifications" -> handleNotifications(sender, args);
             case "reload" -> {
                 boolean reloaded = container.reloadConfig();
                 sender.sendMessage(message(reloaded ? "messages.admin-reloaded" : "messages.admin-reload-failed",
@@ -75,6 +77,29 @@ public final class AuthAdminCommand implements TabExecutor {
             default -> sendUsage(sender);
         }
         return true;
+    }
+
+    private void handleNotifications(CommandSender sender, String[] args) {
+        if (args.length < 2 || args.length > 3 || !"test".equalsIgnoreCase(args[1])) {
+            sendNotificationsUsage(sender);
+            return;
+        }
+        List<Channel> channels = args.length == 2 ? List.of(Channel.values())
+                : switch (args[2].toLowerCase(Locale.ROOT)) {
+                    case "discord" -> List.of(Channel.DISCORD);
+                    case "telegram" -> List.of(Channel.TELEGRAM);
+                    default -> List.of();
+                };
+        if (channels.isEmpty()) {
+            sendNotificationsUsage(sender);
+            return;
+        }
+        operations.testNotifications(channels).whenComplete((lines, error) -> sendResult(sender, lines, error));
+    }
+
+    private void sendNotificationsUsage(CommandSender sender) {
+        sender.sendMessage(message("messages.admin-notifications-usage",
+                "&e/authadmin notifications test [discord|telegram]"));
     }
 
     private void handleSession(CommandSender sender, String[] args) {
@@ -237,6 +262,12 @@ public final class AuthAdminCommand implements TabExecutor {
         if (args.length == 1) {
             return filter(SUBCOMMANDS.stream().filter(value -> hasPermission(sender, value)).toList(), args[0]);
         }
+        if (args.length >= 2 && "notifications".equalsIgnoreCase(args[0]) && hasPermission(sender, "notifications")) {
+            if (args.length == 2) return filter(List.of("test"), args[1]);
+            if (args.length == 3 && "test".equalsIgnoreCase(args[1])) {
+                return filter(List.of("discord", "telegram"), args[2]);
+            }
+        }
         if (args.length == 2 && "session".equalsIgnoreCase(args[0])) {
             return filter(List.of("gettimeout", "settimeout"), args[1]);
         }
@@ -268,7 +299,7 @@ public final class AuthAdminCommand implements TabExecutor {
 
     private void sendUsage(CommandSender sender) {
         sender.sendMessage(message("messages.admin-usage",
-                "&e/authadmin <status|doctor|reload|session|audit|unlock|unregister|resetpassword>"));
+                "&e/authadmin <status|doctor|notifications|reload|session|audit|unlock|unregister|resetpassword>"));
     }
 
     private String message(String key, String fallback) {

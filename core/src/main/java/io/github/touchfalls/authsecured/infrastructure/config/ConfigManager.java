@@ -98,7 +98,7 @@ public final class ConfigManager {
         validateInteger(values, "security.registration.max-accounts-per-ip", 1, 1_000);
         validateInteger(values, "security.registration.max-attempts-per-hour", 1, 100_000);
         validateInteger(values, "redis.port", 1, 65_535);
-        for (String operation : List.of("status", "doctor", "reload", "session", "audit",
+        for (String operation : List.of("status", "doctor", "notifications", "reload", "session", "audit",
                 "unlock", "unregister", "resetpassword")) {
             validateInteger(values, "admin.fabric-permission-levels." + operation, 0, 4);
         }

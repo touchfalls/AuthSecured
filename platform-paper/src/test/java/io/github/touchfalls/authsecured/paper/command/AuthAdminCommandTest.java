@@ -1,0 +1,56 @@
+package io.github.touchfalls.authsecured.paper.command;
+
+import io.github.touchfalls.authsecured.bootstrap.DependencyContainer;
+import io.github.touchfalls.authsecured.infrastructure.config.ConfigManager;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Channel;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Result;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Status;
+import io.github.touchfalls.authsecured.paper.scheduler.PaperScheduler;
+import org.bukkit.command.CommandSender;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.*;
+
+class AuthAdminCommandTest {
+
+    @Test
+    void testNotificationRequiresItsOwnPermissionAndRespectsTheSelectedChannel() {
+        DependencyContainer container = mock(DependencyContainer.class);
+        ConfigManager config = mock(ConfigManager.class);
+        when(container.getConfigManager()).thenReturn(config);
+        when(config.getMessage(eq("messages.no-permission"), anyString())).thenReturn("permission denied");
+        when(config.getMessage(eq("messages.admin-notifications-disabled"), anyString(), anyMap()))
+                .thenReturn("channel disabled");
+        WebhookSecurityNotifier notifier = mock(WebhookSecurityNotifier.class);
+        when(container.getSecurityNotifier()).thenReturn(notifier);
+        when(notifier.test(List.of(Channel.TELEGRAM))).thenReturn(CompletableFuture.completedFuture(
+                List.of(new Result(Channel.TELEGRAM, Status.DISABLED, 0))));
+
+        CommandSender sender = mock(CommandSender.class);
+        when(sender.hasPermission("authsecured.admin.doctor")).thenReturn(true);
+        PaperScheduler scheduler = mock(PaperScheduler.class);
+        doAnswer(call -> {
+            call.<Runnable>getArgument(1).run();
+            return null;
+        }).when(scheduler).schedule(eq(sender), any());
+        AuthAdminCommand command = new AuthAdminCommand(container, null, scheduler);
+
+        String[] args = {"notifications", "test", "telegram"};
+        command.onCommand(sender, null, "authadmin", args);
+        verify(sender).sendMessage("permission denied");
+        verifyNoInteractions(notifier);
+        assertEquals(List.of(), command.onTabComplete(sender, null, "authadmin", new String[]{"notifications", ""}));
+
+        when(sender.hasPermission("authsecured.admin.notifications")).thenReturn(true);
+        command.onCommand(sender, null, "authadmin", args);
+        verify(notifier).test(List.of(Channel.TELEGRAM));
+        verify(sender).sendMessage("channel disabled");
+        assertEquals(List.of("discord", "telegram"), command.onTabComplete(sender, null, "authadmin",
+                new String[]{"notifications", "test", ""}));
+    }
+}

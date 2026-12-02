@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- `/authadmin notifications test [discord|telegram]` sends a test message to one or both
+  configured channels and reports delivery for each. Available on Paper, Purpur and Fabric.
+
 ### Security
 - Only one authenticator code per player is checked at a time, as for passwords, so codes sent in
   parallel cannot all pass before the account locks.
@@ -24,6 +28,8 @@ All notable changes to this project will be documented in this file.
   another address on an offline-mode server; the new connection is refused, as on Paper.
 
 ### Fixed
+- Discord webhooks now wait for confirmation, and Telegram alerts check the Bot API response
+  before reporting successful delivery.
 - Paper: on an online-mode server the owner can again take over their own connection from
   another address; the duplicate-login guard only applies in offline mode.
 - A saved session is found by the player's address among all of their sessions, so logging in
@@ -37,6 +43,8 @@ All notable changes to this project will be documented in this file.
   setups.
 
 ### Changed
+- `/authadmin doctor` reports active Discord and Telegram settings separately and flags
+  missing or invalid configuration per channel.
 - CI runs the repositories and the Flyway migrations against PostgreSQL.
 - Every Fabric build now applies the mixins to the real game classes in a test, so a handler that
   a Minecraft version renamed fails the build instead of the server.

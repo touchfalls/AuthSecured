@@ -132,6 +132,7 @@ admin:
     # Fabric uses vanilla permission levels 0..4 for each operation.
     status: 2
     doctor: 3
+    notifications: 3
     reload: 3
     session: 3
     audit: 3
