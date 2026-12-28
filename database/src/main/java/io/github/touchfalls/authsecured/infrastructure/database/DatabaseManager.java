@@ -56,6 +56,7 @@ public final class DatabaseManager {
         config.setPoolName("AuthSecured-DB-Pool");
 
         if ("postgresql".equals(dbType) || "postgres".equals(dbType)) {
+            validatePostgresTarget(host, database);
             config.setJdbcUrl(String.format("jdbc:postgresql://%s:%d/%s", host, port, database));
             config.setUsername(username);
             config.setPassword(password);
@@ -85,6 +86,26 @@ public final class DatabaseManager {
             dbExecutor.shutdownNow();
             throw exception;
         }
+    }
+
+    static void validatePostgresTarget(String host, String database) {
+        if (host == null || host.isBlank() || containsJdbcUrlDelimiter(host)) {
+            throw new IllegalArgumentException("Invalid PostgreSQL host");
+        }
+        if (database == null || database.isBlank() || containsJdbcUrlDelimiter(database)) {
+            throw new IllegalArgumentException("Invalid PostgreSQL database name");
+        }
+    }
+
+    private static boolean containsJdbcUrlDelimiter(String value) {
+        for (int i = 0; i < value.length(); i++) {
+            char ch = value.charAt(i);
+            if (Character.isWhitespace(ch) || ch == '?' || ch == '&' || ch == '/'
+                    || ch == '\\' || ch == '#' || ch == '@' || ch == ';') {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String normalizeSslMode(String sslMode) {

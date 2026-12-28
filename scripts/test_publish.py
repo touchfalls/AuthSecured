@@ -56,6 +56,15 @@ class PublishScriptsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             publish_curseforge.resolve_fabric_version_ids(["26.1"], catalog)
 
+    def test_workflows_upload_artifacts_before_running_downloaded_smoke_server(self):
+        for rel in (".github/workflows/release.yml", ".github/workflows/build.yml"):
+            text = (publish_modrinth.ROOT / rel).read_text()
+            self.assertLess(
+                text.index("actions/upload-artifact@"),
+                text.index("scripts/smoke_fabric.sh"),
+                f"{rel} must upload artifacts before running downloaded server JARs",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

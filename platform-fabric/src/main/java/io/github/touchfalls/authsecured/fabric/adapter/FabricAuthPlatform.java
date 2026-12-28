@@ -42,6 +42,10 @@ public final class FabricAuthPlatform implements AuthPlatform {
         this.server = server;
     }
 
+    public MinecraftServer getServer() {
+        return server;
+    }
+
     @Override
     public File getDataFolder() {
         return dataFolder;

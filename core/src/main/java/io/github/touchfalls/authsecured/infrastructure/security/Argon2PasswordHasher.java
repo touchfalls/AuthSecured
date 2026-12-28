@@ -83,10 +83,20 @@ public final class Argon2PasswordHasher implements PasswordHasher {
         }
     }
 
+    private static final int MAX_IMPORT_MEMORY_KIB = 262_144;
+
     /** True when the hash can be verified by this hasher (Argon2id, legacy Argon2i or BCrypt). */
     public static boolean isSupportedHash(String encodedHash) {
         if (encodedHash == null) return false;
         return isSupportedBcrypt(encodedHash) || parseArgon2(encodedHash, null) != null;
+    }
+
+    /** Caps imported external hashes at 256 MiB so untrusted dumps cannot trigger 1 GiB/worker logins. */
+    public static boolean isSupportedImportHash(String encodedHash) {
+        if (encodedHash == null) return false;
+        if (isSupportedBcrypt(encodedHash)) return true;
+        ParsedArgon2 parsed = parseArgon2(encodedHash, null);
+        return parsed != null && parsed.memoryKib() <= MAX_IMPORT_MEMORY_KIB;
     }
 
     private static ParsedArgon2 parseArgon2(String encodedHash, PlatformLogger logger) {

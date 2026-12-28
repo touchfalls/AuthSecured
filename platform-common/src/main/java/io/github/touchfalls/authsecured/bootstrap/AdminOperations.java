@@ -39,19 +39,22 @@ public final class AdminOperations {
 
     public void setSessionTimeoutSeconds(long seconds, UUID actor) {
         container.getSessionService().setTimeoutSeconds(seconds);
-        auditAdmin(actor, "settimeout", Long.toString(seconds));
+        auditAdmin(actor, "settimeout", seconds);
     }
 
     public boolean reload(UUID actor) {
         boolean reloaded = container.reloadConfig();
-        auditAdmin(actor, "reload", Boolean.toString(reloaded));
+        auditAdmin(actor, "reload", reloaded);
         return reloaded;
     }
 
-    private void auditAdmin(UUID actor, String operation, String result) {
+    private void auditAdmin(UUID actor, String operation, Object result) {
+        String value = result instanceof Number || result instanceof Boolean
+                ? result.toString() : org.json.JSONObject.quote(String.valueOf(result));
         container.getSecurityService().logSecurityEvent(null, SecurityEventType.ADMIN_ACTION, null,
-                "{\"actor\":\"" + (actor == null ? "console" : actor)
-                        + "\",\"operation\":\"" + operation + "\",\"result\":" + result + "}");
+                "{\"actor\":" + org.json.JSONObject.quote(actor == null ? "console" : actor.toString())
+                        + ",\"operation\":" + org.json.JSONObject.quote(operation)
+                        + ",\"result\":" + value + "}");
     }
 
     public CompletableFuture<List<String>> status() {
@@ -182,8 +185,8 @@ public final class AdminOperations {
                 .toList());
     }
 
-    public CompletableFuture<List<String>> importEasyAuth(String rawPath, UUID actor) {
-        if (actor != null) {
+    public CompletableFuture<List<String>> importEasyAuth(String rawPath, boolean localConsole) {
+        if (!localConsole) {
             return CompletableFuture.completedFuture(List.of(message("messages.admin-import-player-blocked",
                     "&cRun this command from the server console. In-game players cannot import files from disk.")));
         }
@@ -202,7 +205,7 @@ public final class AdminOperations {
         }
         return EasyAuthImporter.importFromSqlite(source, container.getAccountRepository())
                 .thenApply(result -> {
-                    auditAdmin(actor, "import_easyauth", Integer.toString(result.imported()));
+                    auditAdmin(null, "import_easyauth", result.imported());
                     return List.of(
                             message("messages.admin-import-complete",
                                     "&aEasyAuth import finished: &f{imported} imported&a, &e{existing} already existed&a, &7{invalid} skipped.",

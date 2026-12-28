@@ -6,6 +6,7 @@
   "compatibilityLevel": "${java_compatibility}",
   "mixins": [
     ${commands_mixins},
+    "CommandSourceStackAccessor",
     "FoodDataMixin",
     "ItemEntityMixin",
     "ServerGamePacketListenerImplMixin",

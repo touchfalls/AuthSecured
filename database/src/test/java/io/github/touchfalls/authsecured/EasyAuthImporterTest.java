@@ -157,6 +157,34 @@ class EasyAuthImporterTest {
         assertEquals(new EasyAuthImporter.Result(1, 0, 0), first.join());
     }
 
+    @Test
+    void rejectsOversizedFileWildcardTableCollisionAndPostgresUrlInjection(@TempDir Path tempDir) throws Exception {
+        Path oversized = tempDir.resolve("huge.db");
+        try (var raf = new java.io.RandomAccessFile(oversized.toFile(), "rw")) {
+            raf.setLength(EasyAuthImporter.MAX_IMPORT_BYTES + 1);
+        }
+        assertTrue(EasyAuthImporter.importFromSqlite(oversized, repository).isCompletedExceptionally());
+
+        Argon2PasswordHasher hasher = new Argon2PasswordHasher(1024, 1, 1, 16, 8);
+        String hash = hasher.hash("WildcardPass42".toCharArray());
+        String oneGibHash = hash.replace("m=1024", "m=1048576");
+        Path wildcardDb = tempDir.resolve("wildcard.db");
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + wildcardDb);
+             Statement stmt = connection.createStatement()) {
+            stmt.execute("CREATE TABLE easyXauth (uuid TEXT NULL)");
+            stmt.execute("CREATE TABLE easy_auth (username TEXT UNIQUE NOT NULL, data TEXT NOT NULL)");
+            stmt.execute("INSERT INTO easy_auth (username, data) VALUES ('Underscore', '{\"password\":\"" + hash + "\"}')");
+            stmt.execute("INSERT INTO easy_auth (username, data) VALUES ('TooBigCost', '{\"password\":\"" + oneGibHash + "\"}')");
+        }
+        assertEquals(new EasyAuthImporter.Result(1, 0, 1),
+                EasyAuthImporter.importFromSqlite(wildcardDb, repository).join());
+
+        assertThrows(IllegalArgumentException.class, () -> new DatabaseManager(
+                LOGGER, "postgresql", "localhost", 5432, "authsecured?socketFactory=java.lang.String", "u", "p", "", 2));
+        assertThrows(IllegalArgumentException.class, () -> new DatabaseManager(
+                LOGGER, "postgresql", "evil.host/db?sslfactory=foo", 5432, "authsecured", "u", "p", "", 2));
+    }
+
     private static void insertRow(PreparedStatement stmt, String username, String uuid, String data) throws Exception {
         stmt.setString(1, username);
         stmt.setString(2, username.toLowerCase());

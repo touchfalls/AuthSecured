@@ -10,6 +10,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import org.sqlite.SQLiteConfig;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,6 +40,8 @@ public final class EasyAuthImporter {
 
     private record ParsedBatch(List<Account> accounts, int skippedInvalid) { }
 
+    public static final long MAX_IMPORT_BYTES = 256L * 1024 * 1024;
+    private static final int MAX_IMPORT_ROWS = 500_000;
     private static final Set<AccountRepository> ACTIVE_IMPORTS = ConcurrentHashMap.newKeySet();
 
     private EasyAuthImporter() {}
@@ -46,6 +49,13 @@ public final class EasyAuthImporter {
     public static CompletableFuture<Result> importFromSqlite(Path sourceFile, AccountRepository target) {
         if (sourceFile == null || !Files.isRegularFile(sourceFile)) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("EasyAuth database file not found"));
+        }
+        try {
+            if (Files.size(sourceFile) > MAX_IMPORT_BYTES) {
+                return CompletableFuture.failedFuture(new IllegalArgumentException("EasyAuth database file is too large"));
+            }
+        } catch (IOException e) {
+            return CompletableFuture.failedFuture(e);
         }
         if (target == null) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("Account repository is required"));
@@ -98,6 +108,9 @@ public final class EasyAuthImporter {
             try (Statement statement = connection.createStatement();
                  ResultSet rows = statement.executeQuery(sql)) {
                 while (rows.next()) {
+                    if (accounts.size() + skippedInvalid >= MAX_IMPORT_ROWS) {
+                        throw new IllegalArgumentException("EasyAuth database exceeds maximum row count");
+                    }
                     Account parsed = parseRow(rows.getString("username"), rows.getString("uuid"),
                             rows.getString("data"), now);
                     if (parsed == null) skippedInvalid++;
@@ -121,7 +134,7 @@ public final class EasyAuthImporter {
             return null;
         }
         String password = data.optString("password", "").trim();
-        if (!Argon2PasswordHasher.isSupportedHash(password)) return null;
+        if (!Argon2PasswordHasher.isSupportedImportHash(password)) return null;
 
         UUID uuid = parseUuid(data.optString("forced_uuid", null));
         if (uuid == null) uuid = parseUuid(rawUuid);
@@ -159,8 +172,13 @@ public final class EasyAuthImporter {
     }
 
     private static boolean hasColumn(Connection connection, String table, String column) throws SQLException {
-        try (ResultSet columns = connection.getMetaData().getColumns(null, null, table, column)) {
-            return columns.next();
+        String pragma = "PRAGMA table_info(\"" + table.replace("\"", "\"\"") + "\")";
+        try (Statement statement = connection.createStatement();
+             ResultSet columns = statement.executeQuery(pragma)) {
+            while (columns.next()) {
+                if (column.equalsIgnoreCase(columns.getString("name"))) return true;
+            }
+            return false;
         }
     }
 

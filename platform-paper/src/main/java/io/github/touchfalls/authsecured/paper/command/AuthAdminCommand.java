@@ -13,6 +13,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.ConsoleCommandSender;
 import org.bukkit.command.TabExecutor;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
@@ -88,7 +89,7 @@ public final class AuthAdminCommand implements TabExecutor {
             return;
         }
         String path = String.join(" ", Arrays.copyOfRange(args, 2, args.length));
-        operations.importEasyAuth(path, actor(sender))
+        operations.importEasyAuth(path, sender instanceof ConsoleCommandSender)
                 .whenComplete((lines, error) -> sendResult(sender, lines, error));
     }
 
@@ -270,8 +271,17 @@ public final class AuthAdminCommand implements TabExecutor {
     }
 
     private boolean hasPermission(CommandSender sender, String operation) {
+        if (sender instanceof Player player && !isPlayerAuthenticated(player)) {
+            return false;
+        }
         return sender.hasPermission("authsecured.admin")
                 || sender.hasPermission("authsecured.admin." + operation);
+    }
+
+    private boolean isPlayerAuthenticated(Player player) {
+        var platform = container.getPlatform();
+        var adapter = platform == null ? null : platform.getRestrictionAdapter();
+        return adapter != null && adapter.isAuthenticated(player.getUniqueId());
     }
 
     @Override

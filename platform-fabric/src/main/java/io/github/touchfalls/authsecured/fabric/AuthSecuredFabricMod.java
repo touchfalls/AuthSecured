@@ -48,6 +48,7 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
         instance = this;
         this.platform = new FabricAuthPlatform(new FabricLogger(LOGGER), restrictionAdapter);
         this.platform.setAddressSource(playerAddresses::values);
+        this.restrictionAdapter.setCommandListRefresher(this::refreshCommands);
 
         FabricCommandRegistration.register(this);
         registerLifecycleEvents();
@@ -325,6 +326,17 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
             if (platform.isPlayerOnline(uuid)
                     && connectionId.equals(connectionIds.get(uuid))) {
                 task.run();
+            }
+        });
+    }
+
+    private void refreshCommands(UUID uuid) {
+        platform.runTaskOnMainThread(() -> {
+            MinecraftServer server = platform.getServer();
+            if (server == null) return;
+            ServerPlayer player = server.getPlayerList().getPlayer(uuid);
+            if (player != null && player.connection != null) {
+                server.getCommands().sendCommands(player);
             }
         });
     }

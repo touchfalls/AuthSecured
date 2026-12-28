@@ -69,8 +69,14 @@ class Argon2PasswordHasherTest {
         java.util.Base64.Encoder b64 = java.util.Base64.getEncoder().withoutPadding();
         String argon2i = "$argon2i$v=19$m=1024,t=1,p=1$" + b64.encodeToString(salt) + "$" + b64.encodeToString(raw);
         assertTrue(Argon2PasswordHasher.isSupportedHash(argon2i));
+        assertTrue(Argon2PasswordHasher.isSupportedImportHash(argon2i));
         assertTrue(hasher.verify(password, argon2i));
         assertFalse(hasher.verify("wrong-password".toCharArray(), argon2i));
         assertTrue(hasher.needsRehash(argon2i));
+
+        // Existing AuthSecured hashes up to 1 GiB stay verifiable, while external imports cap at 256 MiB.
+        String oneGibHash = argon2i.replace("m=1024", "m=1048576");
+        assertTrue(Argon2PasswordHasher.isSupportedHash(oneGibHash));
+        assertFalse(Argon2PasswordHasher.isSupportedImportHash(oneGibHash));
     }
 }

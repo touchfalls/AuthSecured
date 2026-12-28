@@ -3,6 +3,7 @@ package io.github.touchfalls.authsecured.fabric.command;
 import io.github.touchfalls.authsecured.bootstrap.AdminOperations;
 import io.github.touchfalls.authsecured.domain.auth.TemporaryPasswordReset;
 import io.github.touchfalls.authsecured.fabric.AuthSecuredFabricMod;
+import io.github.touchfalls.authsecured.fabric.mixin.CommandSourceStackAccessor;
 import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Channel;
 import io.github.touchfalls.authsecured.ports.UnifiedCommandExecutor;
 import io.github.touchfalls.authsecured.util.SecretRedactor;
@@ -187,7 +188,7 @@ public final class FabricCommandRegistration {
     private static void registerAdminCommands(CommandDispatcher<CommandSourceStack> dispatcher,
                                               AuthSecuredFabricMod mod) {
         LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal("authadmin")
-                .requires(FabricPermissions.requirement(source -> mod.isInitialized()));
+                .requires(FabricPermissions.requirement(source -> mod.isInitialized() && isAuthenticatedSource(mod, source)));
 
         root.then(Commands.literal("status")
                 .requires(permitted(mod, "status", 2))
@@ -292,7 +293,7 @@ public final class FabricCommandRegistration {
                                 .executes(context -> completeLines(mod, context.getSource(),
                                         operations(mod).importEasyAuth(
                                                 StringArgumentType.getString(context, "path"),
-                                                actor(context.getSource())))))));
+                                                isLocalConsole(context.getSource())))))));
 
         dispatcher.register(root);
     }
@@ -388,11 +389,21 @@ public final class FabricCommandRegistration {
 
     private static Predicate<CommandSourceStack> permitted(AuthSecuredFabricMod mod, String operation, int defaultLevel) {
         return FabricPermissions.requirement(source -> {
-            if (!mod.isInitialized()) return false;
+            if (!mod.isInitialized() || !isAuthenticatedSource(mod, source)) return false;
             int level = mod.getContainer().getConfigManager().getInt(
                     "admin.fabric-permission-levels." + operation, defaultLevel, 0, 4);
             return FabricPermissions.hasPermission(source, operation, level);
         });
+    }
+
+    static boolean isAuthenticatedSource(AuthSecuredFabricMod mod, CommandSourceStack source) {
+        ServerPlayer player = source.getPlayer();
+        return player == null || mod.getRestrictionAdapter().isAuthenticated(player.getUUID());
+    }
+
+    private static boolean isLocalConsole(CommandSourceStack source) {
+        return !source.isPlayer() && source.getEntity() == null
+                && ((CommandSourceStackAccessor) source).authsecured$source() instanceof MinecraftServer;
     }
 
     /** Null for the console and RCON. */

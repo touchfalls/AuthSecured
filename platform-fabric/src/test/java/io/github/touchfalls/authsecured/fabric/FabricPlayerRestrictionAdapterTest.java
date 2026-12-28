@@ -39,4 +39,23 @@ class FabricPlayerRestrictionAdapterTest {
 
         assertEquals(Set.of(authenticated), adapter.getAuthenticatedPlayers());
     }
+
+    @Test
+    void refreshesCommandTreeOnlyOnRealAuthenticationTransitions() {
+        FabricPlayerRestrictionAdapter adapter = new FabricPlayerRestrictionAdapter();
+        java.util.List<UUID> refreshed = new java.util.ArrayList<>();
+        adapter.setCommandListRefresher(refreshed::add);
+        UUID uuid = UUID.randomUUID();
+
+        // Initial JOIN leaves state unauthenticated without sending a duplicate command tree packet.
+        adapter.setPlayerUnauthenticated(uuid, null);
+        assertEquals(java.util.List.of(), refreshed);
+
+        adapter.setPlayerAuthenticated(uuid);
+        adapter.setPlayerAuthenticated(uuid);
+        assertEquals(java.util.List.of(uuid), refreshed);
+
+        adapter.setPlayerUnauthenticated(uuid, null);
+        assertEquals(java.util.List.of(uuid, uuid), refreshed);
+    }
 }

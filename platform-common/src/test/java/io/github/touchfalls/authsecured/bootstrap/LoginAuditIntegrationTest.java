@@ -85,20 +85,20 @@ class LoginAuditIntegrationTest {
                         + "', '{\"forced_uuid\":\"" + uuid + "\",\"password\":\"" + hash + "\"}')");
             }
             var operations = new AdminOperations(container);
-            // In-game players cannot import files from disk.
-            var blocked = operations.importEasyAuth(easyAuthDb.toString(), UUID.randomUUID()).join();
+            // In-game players and RCON cannot import files from disk.
+            var blocked = operations.importEasyAuth(easyAuthDb.toString(), false).join();
             assertTrue(blocked.getFirst().contains("server console"), blocked.toString());
 
             // Files outside the server directory (and data folder) are rejected before opening SQLite.
             Path outside = Files.createTempFile("authsecured-outside-", ".db");
             try {
-                var rejected = operations.importEasyAuth(outside.toString(), null).join();
+                var rejected = operations.importEasyAuth(outside.toString(), true).join();
                 assertTrue(rejected.getFirst().contains("failed"), rejected.toString());
             } finally {
                 Files.deleteIfExists(outside);
             }
 
-            var lines = operations.importEasyAuth(easyAuthDb.toString(), null).join();
+            var lines = operations.importEasyAuth(easyAuthDb.toString(), true).join();
             assertEquals(5, lines.size(), lines.toString());
             assertTrue(lines.getFirst().contains("1 imported"), lines.toString());
             assertTrue(lines.stream().anyMatch(line -> line.contains("2FA") && line.contains("UUID")), lines.toString());
