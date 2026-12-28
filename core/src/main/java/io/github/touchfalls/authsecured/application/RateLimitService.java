@@ -80,6 +80,10 @@ public class RateLimitService {
         return rateLimitStore.reset(accountKey).thenCompose(v -> rateLimitStore.reset(lockKey));
     }
 
+    public long getAccountWindowSeconds() {
+        return accountWindowSeconds;
+    }
+
     public int getMaxRegistrationsPerIp() {
         return maxRegPerIp;
     }

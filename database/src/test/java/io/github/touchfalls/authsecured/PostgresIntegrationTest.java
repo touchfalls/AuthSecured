@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * Runs the Flyway migrations and the PostgreSQL branches of the repositories against a real
  * server. Skipped unless AUTHSECURED_TEST_PG_HOST is set; CI provides a database named, owned by
- * and with the password "authsecured" on port 5432.
+ * and with the password "authsecured" on port 5432 (override with AUTHSECURED_TEST_PG_PORT).
  */
 @EnabledIfEnvironmentVariable(named = "AUTHSECURED_TEST_PG_HOST", matches = ".+")
 class PostgresIntegrationTest {
@@ -44,7 +44,8 @@ class PostgresIntegrationTest {
             @Override public void severe(String message) { warnings.add(message); }
             @Override public void severe(String message, Throwable throwable) { warnings.add(message); }
         };
-        database = new DatabaseManager(logger, "postgresql", System.getenv("AUTHSECURED_TEST_PG_HOST"), 5432,
+        int port = Integer.parseInt(System.getenv().getOrDefault("AUTHSECURED_TEST_PG_PORT", "5432"));
+        database = new DatabaseManager(logger, "postgresql", System.getenv("AUTHSECURED_TEST_PG_HOST"), port,
                 "authsecured", "authsecured", "authsecured", "", 4, "disable");
         accounts = new PostgresAccountRepository(database.getDataSource(), database.getDbExecutor());
     }
@@ -65,15 +66,38 @@ class PostgresIntegrationTest {
         Account account = register();
         Instant now = Instant.now();
 
-        assertTrue(accounts.incrementFailedAttemptsAtomic(account.getId(), 2, 900, now).join());
+        assertEquals(1, accounts.incrementFailedAttemptsAtomic(account.getId(), 2, 900, 600, now).join());
         assertFalse(accounts.findByUuid(account.getUuid()).join().orElseThrow().isLocked(now));
-        assertTrue(accounts.incrementFailedAttemptsAtomic(account.getId(), 2, 900, now).join());
+        assertEquals(2, accounts.incrementFailedAttemptsAtomic(account.getId(), 2, 900, 600, now).join());
         assertTrue(accounts.findByUuid(account.getUuid()).join().orElseThrow().isLocked(now));
 
         assertTrue(accounts.unlock(account.getId(), now).join());
         Account unlocked = accounts.findByUsernameNormalized(account.getUsernameNormalized()).join().orElseThrow();
         assertFalse(unlocked.isLocked(now));
         assertEquals(0, unlocked.getFailedLoginAttempts());
+    }
+
+    @Test
+    void concurrentFailuresLockOnlyOnceAndDecaySurvivesUnrelatedWrites() {
+        Account account = register();
+        Long id = account.getId();
+        Instant now = Instant.now();
+        assertEquals(1, accounts.incrementFailedAttemptsAtomic(id, 3, 60, 10, now).join());
+        assertEquals(2, accounts.incrementFailedAttemptsAtomic(id, 3, 60, 10, now).join());
+        accounts.replacePasswordHash(id, "hash", "updated", now.plusSeconds(9)).join();
+        assertEquals(2, accounts.incrementFailedAttemptsAtomic(id, 3, 60, 10, now.plusSeconds(10)).join());
+        var first = accounts.incrementFailedAttemptsAtomic(id, 3, 60, 10, now.plusSeconds(11));
+        var second = accounts.incrementFailedAttemptsAtomic(id, 3, 60, 10, now.plusSeconds(11));
+        assertEquals(java.util.Set.of(0, 3), java.util.Set.of(first.join(), second.join()));
+        assertTrue(accounts.findByUuid(account.getUuid()).join().orElseThrow().isLocked(now.plusSeconds(12)));
+        assertEquals(1, accounts.incrementFailedAttemptsAtomic(id, 3, 60, 10, now.plusSeconds(72)).join());
+    }
+
+    @Test
+    void lastLoginAddressExchangeReturnsThePriorAddress() {
+        Long id = register().getId();
+        assertTrue(accounts.exchangeLastLoginIpHash(id, new byte[]{1}).join().isEmpty());
+        assertArrayEquals(new byte[]{1}, accounts.exchangeLastLoginIpHash(id, new byte[]{2}).join().orElseThrow());
     }
 
     @Test
@@ -136,6 +160,7 @@ class PostgresIntegrationTest {
                 "server", now, now.plusSeconds(600), null);
         sessions.save(older).join();
         sessions.save(newer).join();
+        assertEquals(account.getUuid(), sessions.findById(older.getId()).join().orElseThrow().getPlayerUuid());
 
         assertEquals(2, sessions.countActiveByPlayerUuid(account.getUuid()).join());
         assertEquals(older.getId(),
@@ -146,7 +171,9 @@ class PostgresIntegrationTest {
         assertTrue(sessions.findActiveByPlayerUuid(account.getUuid()).join().orElseThrow()
                 .getExpiresAt().isAfter(now.plusSeconds(3000)));
 
-        sessions.revokeAllForAccount(account.getId()).join();
+        var firstRevoke = sessions.revokeAllForAccount(account.getId());
+        var secondRevoke = sessions.revokeAllForAccount(account.getId());
+        assertNotEquals(firstRevoke.join(), secondRevoke.join());
         assertEquals(0, sessions.countActiveByPlayerUuid(account.getUuid()).join());
         sessions.deleteExpired().join();
     }
@@ -155,17 +182,11 @@ class PostgresIntegrationTest {
     void securityEventsWithJsonMetadataAreStoredAndListed() {
         Account account = register();
         DatabaseAuditRepository audit = new DatabaseAuditRepository(
-                database.getDataSource(), database.getDbExecutor(), true, new PlatformLogger() {
-            @Override public void info(String message) {}
-            @Override public void warning(String message) { warnings.add(message); }
-            @Override public void severe(String message) { warnings.add(message); }
-            @Override public void severe(String message, Throwable throwable) { warnings.add(message); }
-        });
+                database.getDataSource(), database.getDbExecutor(), true);
 
         audit.recordSecurityEvent(new SecurityEvent(null, account.getId(), SecurityEventType.REGISTER_SUCCESS,
                 new byte[]{1}, "{\"actor\":\"console\"}", Instant.now())).join();
 
-        // A failed insert is only logged, so the row itself is the proof.
         List<AuditEntry> entries = audit.findRecent(10, account.getUsernameNormalized()).join();
         assertTrue(entries.stream().anyMatch(entry -> "REGISTER_SUCCESS".equals(entry.event())),
                 "stored events: " + entries + ", warnings: " + warnings);

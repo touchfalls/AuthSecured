@@ -2,6 +2,10 @@ package io.github.touchfalls.authsecured.bootstrap;
 
 import io.github.touchfalls.authsecured.domain.auth.TemporaryPasswordReset;
 import io.github.touchfalls.authsecured.domain.security.AuditEntry;
+import io.github.touchfalls.authsecured.domain.security.SecurityEventType;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Channel;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Status;
 import io.github.touchfalls.authsecured.util.UsernameNormalizer;
 
 import java.time.ZoneId;
@@ -31,8 +35,21 @@ public final class AdminOperations {
         return container.getSessionService().getTimeoutSeconds();
     }
 
-    public void setSessionTimeoutSeconds(long seconds) {
+    public void setSessionTimeoutSeconds(long seconds, UUID actor) {
         container.getSessionService().setTimeoutSeconds(seconds);
+        auditAdmin(actor, "settimeout", Long.toString(seconds));
+    }
+
+    public boolean reload(UUID actor) {
+        boolean reloaded = container.reloadConfig();
+        auditAdmin(actor, "reload", Boolean.toString(reloaded));
+        return reloaded;
+    }
+
+    private void auditAdmin(UUID actor, String operation, String result) {
+        container.getSecurityService().logSecurityEvent(null, SecurityEventType.ADMIN_ACTION, null,
+                "{\"actor\":\"" + (actor == null ? "console" : actor)
+                        + "\",\"operation\":\"" + operation + "\",\"result\":" + result + "}");
     }
 
     public CompletableFuture<List<String>> status() {
@@ -79,10 +96,10 @@ public final class AdminOperations {
         return container.getDatabaseManager().ping().thenApply(databaseUp -> {
             List<String> lines = new ArrayList<>();
             lines.add(message("messages.admin-doctor-title", "&eAuthSecured doctor"));
-            addCheck(lines, databaseUp,
+            boolean healthy = addCheck(lines, databaseUp,
                     message("messages.admin-doctor-database-ok", "Database connection"),
                     message("messages.admin-doctor-database-fail", "Database is unavailable"));
-            addCheck(lines, !"memory-fallback".equals(container.getRateLimitBackend()),
+            healthy &= addCheck(lines, !"memory-fallback".equals(container.getRateLimitBackend()),
                     message("messages.admin-doctor-redis-ok", "Rate-limit backend"),
                     message("messages.admin-doctor-redis-fail", "Redis is unavailable; limits are local only"));
             // A file-generated secret is unique per server; a network sharing one database or
@@ -91,7 +108,7 @@ public final class AdminOperations {
             // across servers.
             boolean sharedBackend = container.getConfigManager().getBoolean("redis.enabled", false)
                     || "postgresql".equals(container.getDatabaseManager().getDatabaseType());
-            addCheck(lines, container.isIpHashSecretFromEnvironment() || !sharedBackend,
+            healthy &= addCheck(lines, container.isIpHashSecretFromEnvironment() || !sharedBackend,
                     message("messages.admin-doctor-ip-secret-ok", "IP hashing secret"),
                     message("messages.admin-doctor-ip-secret-fail",
                             "IP hashing secret comes from a per-server file, but a shared database or "
@@ -99,14 +116,14 @@ public final class AdminOperations {
                                     + "sessions, IP limits and two-factor codes only work on the server that made them."));
             // Without IP binding a session is keyed only by UUID, which an offline-mode server
             // derives from the player name: anyone joining under that name inherits it.
-            addCheck(lines, !container.getSessionService().isEnabled()
+            healthy &= addCheck(lines, !container.getSessionService().isEnabled()
                             || container.getSessionService().isVerifyIp()
                             || container.getPlatform().isOnlineMode(),
                     message("messages.admin-doctor-session-ip-ok", "Session IP binding"),
                     message("messages.admin-doctor-session-ip-fail",
                             "Sessions are not bound to the player's IP on an offline-mode server, so anyone "
                                     + "joining with the same name inherits them. Set session.verify-ip: true."));
-            addCheck(lines, meetsOwaspArgon2Minimum(
+            healthy &= addCheck(lines, meetsOwaspArgon2Minimum(
                             container.getConfigManager().getInt("security.password.argon2.memory-kib", 65536),
                             container.getConfigManager().getInt("security.password.argon2.iterations", 3)),
                     message("messages.admin-doctor-argon2-ok", "Password hashing cost"),
@@ -115,7 +132,7 @@ public final class AdminOperations {
                                     + "iterations). Raise security.password.argon2 memory-kib or iterations."));
             if ("postgresql".equals(container.getDatabaseManager().getDatabaseType())) {
                 String sslMode = postgresSslMode();
-                addCheck(lines, isLoopbackHost(container.getConfigManager().getString(
+                healthy &= addCheck(lines, isLoopbackHost(container.getConfigManager().getString(
                                 "database.postgresql.host", "localhost"))
                                 || !Set.of("disable", "allow", "prefer").contains(sslMode),
                         message("messages.admin-doctor-database-tls-ok", "Database transport encryption"),
@@ -125,35 +142,58 @@ public final class AdminOperations {
             }
             // Behind a proxy that does not forward the player's IP, every player shares the proxy's
             // address: IP rate limits lock everyone together and IP-bound sessions mean nothing.
-            addCheck(lines, !playersShareOneLocalAddress(container.getPlatform().onlinePlayerAddresses()),
+            healthy &= addCheck(lines, !playersShareOneLocalAddress(container.getPlatform().onlinePlayerAddresses()),
                     message("messages.admin-doctor-proxy-ip-ok", "Player IP addresses"),
                     message("messages.admin-doctor-proxy-ip-fail",
                             "Several players share one local address. If a proxy is in front of this server, "
                                     + "enable IP forwarding (Velocity modern forwarding or BungeeCord ip_forward), "
                                     + "or IP limits and sessions apply to all of them together."));
-            boolean notificationEnabled = container.getConfigManager().getBoolean(
-                    "notifications.login-failures.enabled", false);
-            boolean discordTarget = container.getConfigManager().getBoolean(
-                    "notifications.discord.enabled", true)
-                    && hasAnyValue("notifications.discord.webhook-url",
-                    "notifications.discord.webhook-url-env");
-            boolean telegramTarget = container.getConfigManager().getBoolean(
-                    "notifications.telegram.enabled", true)
-                    && hasAnyValue("notifications.telegram.bot-token", "notifications.telegram.bot-token-env")
-                    && hasAnyValue("notifications.telegram.chat-id", "notifications.telegram.chat-id-env");
-            boolean notificationTarget = discordTarget || telegramTarget;
-            addCheck(lines, !notificationEnabled || notificationTarget,
-                    message("messages.admin-doctor-alerts-ok", "Login alerts"),
-                    message("messages.admin-doctor-alerts-fail",
-                            "Alerts are enabled but neither Discord nor Telegram is configured"));
-            addCheck(lines, container.getSecurityService().isAuditEnabled(),
+            WebhookSecurityNotifier notifier = container.getSecurityNotifier();
+            for (Channel channel : Channel.values()) {
+                Status status = notifier.status(channel);
+                String detail = notificationMessage(channel, status, 0);
+                healthy &= addCheck(lines, status == Status.DISABLED || status == Status.READY, detail, detail);
+            }
+            if (notifier.isEnabled() && notifier.status(Channel.DISCORD) == Status.DISABLED
+                    && notifier.status(Channel.TELEGRAM) == Status.DISABLED) {
+                healthy &= addCheck(lines, false, "", message("messages.admin-notifications-no-channels",
+                        "Login alerts are enabled. Enable at least one notification channel."));
+            }
+            healthy &= addCheck(lines, container.getSecurityService().isAuditEnabled(),
                     message("messages.admin-doctor-audit-ok", "Audit logging"),
                     message("messages.admin-doctor-audit-fail", "Audit logging is disabled"));
-            lines.add(lines.stream().anyMatch(line -> line.startsWith("§c"))
-                    ? message("messages.admin-doctor-problems", "&cDoctor found configuration problems.")
-                    : message("messages.admin-doctor-healthy", "&aDoctor found no critical problems."));
+            long failedWrites = container.getSecurityService().failedWrites();
+            if (failedWrites > 0) {
+                healthy &= addCheck(lines, false, "", message("messages.admin-doctor-audit-writes",
+                        "Audit writes failed since startup: {count}", Map.of("count", Long.toString(failedWrites))));
+            }
+            lines.add(healthy
+                    ? message("messages.admin-doctor-healthy", "&aDoctor found no critical problems.")
+                    : message("messages.admin-doctor-problems", "&cDoctor found configuration problems."));
             return List.copyOf(lines);
         });
+    }
+
+    public CompletableFuture<List<String>> testNotifications(List<Channel> channels) {
+        return container.getSecurityNotifier().test(channels).thenApply(results -> results.stream()
+                .map(result -> notificationMessage(result.channel(), result.status(), result.httpStatus()))
+                .toList());
+    }
+
+    private String notificationMessage(Channel channel, Status status, int httpStatus) {
+        String fallback = switch (status) {
+            case DISABLED -> "&7[{channel}] Disabled.";
+            case MISSING -> "&c[{channel}] Missing configuration.";
+            case INVALID -> "&c[{channel}] Invalid configuration.";
+            case READY -> "&7[{channel}] Configured. Use /authadmin notifications test to verify delivery.";
+            case SENT -> "&a[{channel}] Test message delivered.";
+            case HTTP_ERROR -> "&c[{channel}] Delivery failed (HTTP {code}).";
+            case API_ERROR -> "&c[{channel}] The API did not confirm delivery.";
+            case CONNECTION_ERROR -> "&c[{channel}] Connection failed or timed out.";
+            case RATE_LIMITED -> "&e[{channel}] Wait 10 seconds between test sends.";
+        };
+        return message("messages.admin-notifications-" + status.name().toLowerCase(Locale.ROOT).replace('_', '-'),
+                fallback, Map.of("channel", channel.label(), "code", Integer.toString(httpStatus)));
     }
 
     public CompletableFuture<List<String>> audit(int limit, String username) {
@@ -224,10 +264,11 @@ public final class AdminOperations {
         return List.copyOf(lines);
     }
 
-    private void addCheck(List<String> lines, boolean healthy, String success, String failure) {
+    private boolean addCheck(List<String> lines, boolean healthy, String success, String failure) {
         lines.add(message(healthy ? "messages.admin-doctor-check-ok" : "messages.admin-doctor-check-fail",
                 healthy ? "&a[OK] &7{message}" : "&c[FAIL] &7{message}",
                 Map.of("message", healthy ? success : failure)));
+        return healthy;
     }
 
     private String auditToken(String group, String value) {
@@ -297,10 +338,5 @@ public final class AdminOperations {
 
     private static String color(boolean healthy) {
         return healthy ? "§a" : "§c";
-    }
-
-    private boolean hasAnyValue(String directPath, String environmentPath) {
-        return !container.getConfigManager().getString(directPath, "").isBlank()
-                || !container.getConfigManager().getString(environmentPath, "").isBlank();
     }
 }

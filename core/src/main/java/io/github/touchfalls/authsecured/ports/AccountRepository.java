@@ -26,8 +26,9 @@ public interface AccountRepository {
     default CompletableFuture<Account> save(Account account, byte[] registrationIpHash) {
         return save(account, registrationIpHash, Integer.MAX_VALUE);
     }
-    CompletableFuture<Boolean> incrementFailedAttemptsAtomic(Long accountId, int maxAttempts,
-                                                              long lockDurationSeconds, Instant now);
+    /** Returns the new count, or zero when the account is missing or already locked. */
+    CompletableFuture<Integer> incrementFailedAttemptsAtomic(Long accountId, int maxAttempts,
+                                                              long lockSeconds, long windowSeconds, Instant now);
     CompletableFuture<Boolean> resetFailedAttemptsAtomic(Long accountId, Instant now);
 
     /**

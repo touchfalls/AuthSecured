@@ -40,22 +40,17 @@ public class TwoFactorService {
     private final RateLimitService rateLimitService;
     private final SecurityService securityService;
     private final LoginService loginService;
-    private final int maxFailedAttempts;
-    private final long lockDurationSeconds;
     private final Set<UUID> inFlight = ConcurrentHashMap.newKeySet();
 
     public TwoFactorService(AccountRepository accountRepository, TotpRepository totpRepository,
                             TotpService totpService, RateLimitService rateLimitService,
-                            SecurityService securityService, LoginService loginService,
-                            int maxFailedAttempts, long lockDurationSeconds) {
+                            SecurityService securityService, LoginService loginService) {
         this.accountRepository = accountRepository;
         this.totpRepository = totpRepository;
         this.totpService = totpService;
         this.rateLimitService = rateLimitService;
         this.securityService = securityService;
         this.loginService = loginService;
-        this.maxFailedAttempts = maxFailedAttempts;
-        this.lockDurationSeconds = lockDurationSeconds;
     }
 
     public CompletableFuture<Boolean> isEnabled(UUID playerUuid) {
@@ -186,15 +181,7 @@ public class TwoFactorService {
     }
 
     private CompletableFuture<Outcome> recordFailure(Account account, byte[] ipHash) {
-        Instant now = Instant.now();
-        boolean locks = account.nextFailureLocks(maxFailedAttempts, now); // same shortcut as in LoginService
-        return accountRepository.incrementFailedAttemptsAtomic(
-                        account.getId(), maxFailedAttempts, lockDurationSeconds, now)
-                .thenCompose(v -> rateLimitService.recordFailedLoginAttempt(account.getUsernameNormalized(), ipHash))
-                .thenCompose(v -> securityService.logLoginAttempt(account.getId(), ipHash, false, "INVALID_TWO_FACTOR_CODE"))
-                .thenCompose(v -> locks ? securityService.logSecurityEvent(
-                        account.getId(), SecurityEventType.ACCOUNT_LOCKED, ipHash, "{}")
-                        : CompletableFuture.<Void>completedFuture(null))
+        return loginService.recordFailure(account, ipHash, "INVALID_TWO_FACTOR_CODE")
                 .thenApply(v -> Outcome.of(Status.INVALID_CODE));
     }
 

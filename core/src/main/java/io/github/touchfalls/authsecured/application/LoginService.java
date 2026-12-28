@@ -233,24 +233,40 @@ public class LoginService {
                 .thenCompose(session -> securityService.logLoginAttempt(account.getId(), ipHash, true, "SUCCESS"))
                 .thenCompose(v -> securityService.logSecurityEvent(
                         account.getId(), SecurityEventType.LOGIN_SUCCESS, ipHash, "{}"))
-                .thenCompose(v -> notePreviousAddress(account, ipHash));
+                .thenCompose(v -> notePreviousAddress(account.getId(), account.getUsername(), ipHash));
     }
 
     /**
      * Records this login's address and reports whether it differs from the previous one. A failure
      * here only loses the notice; it must not fail a login that already succeeded.
      */
-    private CompletableFuture<Boolean> notePreviousAddress(Account account, byte[] ipHash) {
-        return accountRepository.exchangeLastLoginIpHash(account.getId(), ipHash)
+    CompletableFuture<Boolean> notePreviousAddress(Long accountId, String username, byte[] ipHash) {
+        if (ipHash == null || ipHash.length == 0) return CompletableFuture.completedFuture(false);
+        return accountRepository.exchangeLastLoginIpHash(accountId, ipHash)
                 .thenCompose(previous -> {
                     if (previous.isEmpty() || MessageDigest.isEqual(previous.get(), ipHash)) {
                         return CompletableFuture.completedFuture(false);
                     }
+                    securityNotifier.newAddress(username);
                     return securityService.logSecurityEvent(
-                                    account.getId(), SecurityEventType.LOGIN_NEW_ADDRESS, ipHash, "{}")
+                            accountId, SecurityEventType.LOGIN_NEW_ADDRESS, ipHash, "{}")
                             .thenApply(v -> true);
                 })
-                .exceptionally(error -> false);
+                .exceptionally(error -> {
+                    if (logger != null) logger.warning("Could not record the login address. Details are hidden.");
+                    return false;
+                });
+    }
+
+    CompletableFuture<Void> recordFailure(Account account, byte[] ipHash, String reason) {
+        securityNotifier.loginFailure(account.getUsername(), reason);
+        return accountRepository.incrementFailedAttemptsAtomic(account.getId(), maxFailedAttempts,
+                        lockDurationSeconds, rateLimitService.getAccountWindowSeconds(), Instant.now())
+                .thenCompose(count -> rateLimitService.recordFailedLoginAttempt(account.getUsernameNormalized(), ipHash)
+                        .thenCompose(v -> securityService.logLoginAttempt(account.getId(), ipHash, false, reason))
+                        .thenCompose(v -> count >= maxFailedAttempts
+                                ? securityService.logSecurityEvent(account.getId(), SecurityEventType.ACCOUNT_LOCKED, ipHash, "{}")
+                                : CompletableFuture.completedFuture(null)));
     }
 
     private CompletableFuture<CredentialCheck> evaluate(Account account, boolean valid, String normalized,
@@ -265,20 +281,7 @@ public class LoginService {
                     .thenApply(v -> rejected(AuthResult.ACCOUNT_LOCKED, normalized));
         }
         if (!valid) {
-            securityNotifier.loginFailure(alertName, "INVALID_PASSWORD");
-            // shortcut: predicted from the snapshot read before the hash check; checks for one player run one
-            // at a time, so only two players typing the same name at once could miss or double the event.
-            boolean locks = account.nextFailureLocks(maxFailedAttempts, now);
-            return accountRepository.incrementFailedAttemptsAtomic(
-                            account.getId(), maxFailedAttempts, lockDurationSeconds, now)
-                    .thenCompose(updated -> updated
-                            ? CompletableFuture.completedFuture(null)
-                            : CompletableFuture.failedFuture(new IllegalStateException("Account disappeared")))
-                    .thenCompose(v -> rateLimitService.recordFailedLoginAttempt(normalized, ipHash))
-                    .thenCompose(v -> securityService.logLoginAttempt(account.getId(), ipHash, false, "INVALID_PASSWORD"))
-                    .thenCompose(v -> locks ? securityService.logSecurityEvent(
-                            account.getId(), SecurityEventType.ACCOUNT_LOCKED, ipHash, "{}")
-                            : CompletableFuture.<Void>completedFuture(null))
+            return recordFailure(account, ipHash, "INVALID_PASSWORD")
                     .thenApply(v -> rejected(AuthResult.INVALID_PASSWORD, normalized));
         }
         if (account.isTemporaryPasswordExpired(now)) {

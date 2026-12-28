@@ -17,7 +17,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -41,7 +42,9 @@ public final class DatabaseManager {
         this.dbType = dbType.toLowerCase(Locale.ROOT);
         AtomicInteger threadNumber = new AtomicInteger();
         // Not daemon threads: queued writes such as audit records still finish during shutdown.
-        this.dbExecutor = Executors.newFixedThreadPool(Math.max(2, poolSize), runnable ->
+        int workers = Math.max(2, poolSize);
+        this.dbExecutor = new ThreadPoolExecutor(workers, workers, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(64 * workers), runnable ->
                 new Thread(runnable, "authsecured-database-" + threadNumber.incrementAndGet()));
         initDataSource(host, port, database, username, password, sqlitePath, poolSize, sslMode);
     }
@@ -106,7 +109,7 @@ public final class DatabaseManager {
             } else {
                 try (Connection conn = dataSource.getConnection()) {
                     migrateSqlite(conn);
-                    logger.info("SQLite database schema is at version 5.");
+                    logger.info("SQLite database schema is at version 6.");
                 }
             }
         } catch (Exception e) {
@@ -162,7 +165,18 @@ public final class DatabaseManager {
                     }
                 }
                 setSchemaVersion(connection, 5);
-            } else if (version > 5) {
+                version = 5;
+            }
+            if (version == 5) {
+                if (!hasColumn(connection, "accounts", "last_failed_at_ms")) {
+                    try (Statement statement = connection.createStatement()) {
+                        statement.execute("ALTER TABLE accounts ADD COLUMN last_failed_at_ms INTEGER");
+                        statement.execute("UPDATE accounts SET last_failed_at_ms = unixepoch(updated_at) * 1000 "
+                                + "WHERE failed_login_attempts > 0");
+                    }
+                }
+                setSchemaVersion(connection, 6);
+            } else if (version > 6) {
                 throw new IllegalStateException("SQLite schema is newer than this AuthSecured version");
             }
             connection.commit();
@@ -249,7 +263,7 @@ public final class DatabaseManager {
     }
 
     public CompletableFuture<Boolean> ping() {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             try (Connection connection = dataSource.getConnection();
                  Statement statement = connection.createStatement()) {
                 statement.execute("SELECT 1");

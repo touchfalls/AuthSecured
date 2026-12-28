@@ -205,7 +205,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                     localizationManager.getMessage("messages.must-auth", "&cYou are not authenticated!")));
             return CompletableFuture.completedFuture(null);
         }
-        return authService.getSessionService().revokeActiveSessionForPlayer(playerUuid)
+        return authService.revokeSavedSessions(playerUuid)
                 .whenComplete((ignored, throwable) -> platform.runTaskForPlayer(playerUuid, () -> {
                     platform.getRestrictionAdapter().setPlayerUnauthenticated(playerUuid, null);
                     if (authenticationTimeoutService != null) {

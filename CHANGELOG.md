@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.2] - Unreleased
+
+### Added
+
+- New-address notices on session restore. Optional Discord and Telegram alerts cover both
+  successful logins and session restores without exposing the address.
+- `/authadmin notifications test [discord|telegram]` checks delivery. Doctor reports each
+  channel's configuration and the number of failed audit writes since startup.
+- Audit records for reloads, session timeout changes, and saved sessions ended by logout.
+
+### Changed
+
+- The database executor caps pending work at 64 tasks per worker and rejects new work if full.
+- Failed passwords and authenticator codes share an atomic account counter. Each full quiet
+  `security.rate-limit.login.per-account.window-seconds` reduces the counter by one before
+  the next failure. Existing lock durations still apply.
+- SQLite and PostgreSQL migrate to schema V6. Back up the database before upgrading.
+
+### Fixed
+
+- Preserve valid configuration files in YAML formats that cannot be extended by appending text.
+- Preserve ampersands in authenticator setup links when applying Minecraft color codes.
+- Keep short sessions alive when extension is enabled and recalculate maintenance after timeout changes.
+- Return the player's UUID when looking up a session by ID.
+- Use diagnostic results to compute Doctor's summary even with custom language colors.
+- Confirm delivery via Discord and inspect the Telegram Bot API response before reporting success.
+- Clarify when the IP and TOTP secret is generated locally and when operators must share it.
+
 ## [1.3.1] - 2026-11-27
 
 ### Added

@@ -208,7 +208,7 @@ public class PluginBootstrap {
     private void registerMaintenanceTask() {
         scheduler.scheduleGlobalTimer(
                 () -> container.getMaintenanceService().runIfDue(System.currentTimeMillis()),
-                20L, 20L);
+                MaintenanceService.POLL_INTERVAL_TICKS, MaintenanceService.POLL_INTERVAL_TICKS);
     }
 
     private void registerCmd(String name, org.bukkit.command.CommandExecutor executor) {

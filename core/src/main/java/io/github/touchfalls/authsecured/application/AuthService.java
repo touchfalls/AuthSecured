@@ -54,6 +54,21 @@ public class AuthService {
         return loginService.login(playerUuid, username, password, ipHash);
     }
 
+    public CompletableFuture<AuthResult> restoreSession(UUID playerUuid, String username, byte[] ipHash) {
+        return sessionService.findValidSession(playerUuid, ipHash).thenCompose(found -> {
+            if (found.isEmpty()) return CompletableFuture.completedFuture(AuthResult.NO_SESSION);
+            return loginService.notePreviousAddress(found.get().getAccountId(), username, ipHash)
+                    .thenApply(changed -> changed ? AuthResult.SUCCESS_NEW_ADDRESS : AuthResult.SUCCESS);
+        });
+    }
+
+    public CompletableFuture<Void> revokeSavedSessions(UUID playerUuid) {
+        return sessionService.revokeActiveSessionForPlayer(playerUuid)
+                .thenCompose(id -> id.map(accountId -> securityService.logSecurityEvent(
+                                accountId, SecurityEventType.SESSION_REVOKED, null, "{}"))
+                        .orElseGet(() -> CompletableFuture.completedFuture(null)));
+    }
+
     private volatile TwoFactorService twoFactorService;
 
     public void setTwoFactorService(TwoFactorService twoFactorService) {
@@ -218,17 +233,6 @@ public class AuthService {
     private static String actorMetadata(UUID actor, String unregistered) {
         return "{\"actor\":\"" + (actor == null ? "console" : actor) + "\""
                 + (unregistered == null ? "" : ",\"unregistered\":\"" + unregistered + "\"") + "}";
-    }
-
-    /** {@code /sessions revoke}: ends every saved session of the player's account and audits it. */
-    public CompletableFuture<Void> revokeSavedSessions(UUID playerUuid) {
-        return sessionService.revokeActiveSessionForPlayer(playerUuid)
-                .thenCompose(v -> accountRepository.findByUuid(playerUuid)
-                        .thenCompose(account -> account.isEmpty() ? CompletableFuture.<Void>completedFuture(null)
-                                : securityService.logSecurityEvent(account.get().getId(),
-                                        SecurityEventType.SESSION_REVOKED, null, "{}"))
-                        // The sessions are already gone; a failed audit write must not report the command as failed.
-                        .exceptionally(error -> null));
     }
 
     public SessionService getSessionService() {

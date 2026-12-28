@@ -32,7 +32,6 @@ import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import io.github.touchfalls.authsecured.ports.RateLimitStore;
 import io.github.touchfalls.authsecured.ports.SessionRepository;
 import io.github.touchfalls.authsecured.ports.UnifiedCommandExecutor;
-import io.github.touchfalls.authsecured.ports.SecurityNotifier;
 import redis.clients.jedis.JedisPool;
 
 import java.io.File;
@@ -59,6 +58,7 @@ public final class DependencyContainer implements AutoCloseable {
     private MaintenanceService maintenanceService;
     private AuthenticationTimeoutService authenticationTimeoutService;
     private UnifiedCommandExecutor commandExecutor;
+    private WebhookSecurityNotifier securityNotifier;
     private String rateLimitBackend = "memory";
     private RedisRateLimitStore redisRateLimitStore;
     private boolean ipHashSecretFromEnvironment;
@@ -107,7 +107,7 @@ public final class DependencyContainer implements AutoCloseable {
         SessionRepository sessionRepository = new DatabaseSessionRepository(
                 databaseManager.getDataSource(), databaseManager.getDbExecutor(), postgres);
         AuditRepository auditRepository = new DatabaseAuditRepository(
-                databaseManager.getDataSource(), databaseManager.getDbExecutor(), postgres, logger);
+                databaseManager.getDataSource(), databaseManager.getDbExecutor(), postgres);
 
         PasswordHasher passwordHasher = new Argon2PasswordHasher(
                 configManager.getInt("security.password.argon2.memory-kib", 65536, 8192, 1_048_576),
@@ -157,12 +157,12 @@ public final class DependencyContainer implements AutoCloseable {
         this.sessionService.initialize().join();
 
         this.securityService = new SecurityService(
-                auditRepository, configManager.getBoolean("logging.audit.enabled", true));
+                auditRepository, configManager.getBoolean("logging.audit.enabled", true), logger);
         this.maintenanceService = new MaintenanceService(sessionService, securityService, logger,
                 configManager.getInt("logging.audit.cleanup-interval-seconds", 3_600, 60, 86_400),
                 configManager.getInt("logging.audit.retention-days", 30, 1, 3_650),
                 () -> platform.getRestrictionAdapter().getAuthenticatedPlayers());
-        SecurityNotifier securityNotifier = createSecurityNotifier(logger);
+        this.securityNotifier = createSecurityNotifier(logger);
         RegistrationService registrationService = new RegistrationService(
                 accountRepository, passwordService, rateLimitService, securityService, logger);
         LoginService loginService = new LoginService(
@@ -187,7 +187,7 @@ public final class DependencyContainer implements AutoCloseable {
                 ipHashService.deriveKey("totp-encryption"), ipHashService.deriveKey("totp-backup"));
         loginService.enableTwoFactor(totpRepository);
         authService.setTwoFactorService(new TwoFactorService(accountRepository, totpRepository, totpService,
-                rateLimitService, securityService, loginService, maxAccountAttempts, accountLockSeconds));
+                rateLimitService, securityService, loginService));
         this.commandExecutor = new UnifiedCommandServiceImpl(authService, platform,
                 configManager.getLocalizationManager(), ipHashService, authenticationTimeoutService);
     }
@@ -244,20 +244,15 @@ public final class DependencyContainer implements AutoCloseable {
         }
     }
 
-    private SecurityNotifier createSecurityNotifier(PlatformLogger logger) {
-        if (!configManager.getBoolean("notifications.login-failures.enabled", false)) {
-            return SecurityNotifier.NOOP;
-        }
-        String discord = configManager.getBoolean("notifications.discord.enabled", true)
-                ? firstNonBlank(configManager.getString("notifications.discord.webhook-url", ""),
-                configManager.getString("notifications.discord.webhook-url-env", "")) : "";
-        String telegramToken = configManager.getBoolean("notifications.telegram.enabled", true)
-                ? firstNonBlank(configManager.getString("notifications.telegram.bot-token", ""),
-                configManager.getString("notifications.telegram.bot-token-env", "")) : "";
-        String telegramChat = configManager.getBoolean("notifications.telegram.enabled", true)
-                ? firstNonBlank(configManager.getString("notifications.telegram.chat-id", ""),
-                configManager.getString("notifications.telegram.chat-id-env", "")) : "";
-        return new WebhookSecurityNotifier(discord, telegramToken, telegramChat,
+    private WebhookSecurityNotifier createSecurityNotifier(PlatformLogger logger) {
+        return new WebhookSecurityNotifier(
+                configManager.getBoolean("notifications.login-failures.enabled", false),
+                configManager.getBoolean("notifications.new-address.enabled", false),
+                configManager.getBoolean("notifications.discord.enabled", false),
+                notificationSetting("notifications.discord.webhook-url"),
+                configManager.getBoolean("notifications.telegram.enabled", false),
+                notificationSetting("notifications.telegram.bot-token"),
+                notificationSetting("notifications.telegram.chat-id"),
                 configManager.getInt("notifications.login-failures.cooldown-seconds", 300, 10, 86_400),
                 logger);
     }
@@ -294,6 +289,9 @@ public final class DependencyContainer implements AutoCloseable {
         }
         if (passwordService != null) {
             passwordService.shutdown();
+        }
+        if (securityNotifier != null) {
+            securityNotifier.close();
         }
         if (databaseManager != null) {
             databaseManager.close();
@@ -342,6 +340,10 @@ public final class DependencyContainer implements AutoCloseable {
         return securityService;
     }
 
+    public WebhookSecurityNotifier getSecurityNotifier() {
+        return securityNotifier;
+    }
+
     public DatabaseManager getDatabaseManager() {
         return databaseManager;
     }
@@ -355,7 +357,8 @@ public final class DependencyContainer implements AutoCloseable {
         return ipHashSecretFromEnvironment;
     }
 
-    private static String firstNonBlank(String primary, String fallback) {
-        return primary != null && !primary.isBlank() ? primary : (fallback == null ? "" : fallback);
+    private String notificationSetting(String path) {
+        String direct = configManager.getString(path, "");
+        return direct.isBlank() ? configManager.getString(path + "-env", "") : direct;
     }
 }

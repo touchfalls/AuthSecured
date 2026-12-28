@@ -4,6 +4,7 @@ import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.error.YAMLException;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -51,7 +52,7 @@ public final class ConfigManager {
             }
 
             validate(loadedValues);
-            migrateNotificationSettings(configFile, loadedValues, notificationSectionPresent);
+            if (!notificationSectionPresent) migrateNotificationSettings(configFile, loadedValues, yaml);
 
             // Publish a complete, immutable snapshot so event threads never see a
             // partially reloaded configuration.
@@ -98,11 +99,12 @@ public final class ConfigManager {
         validateInteger(values, "security.registration.max-accounts-per-ip", 1, 1_000);
         validateInteger(values, "security.registration.max-attempts-per-hour", 1, 100_000);
         validateInteger(values, "redis.port", 1, 65_535);
-        for (String operation : List.of("status", "doctor", "reload", "session", "audit",
+        for (String operation : List.of("status", "doctor", "notifications", "reload", "session", "audit",
                 "unlock", "unregister", "resetpassword")) {
             validateInteger(values, "admin.fabric-permission-levels." + operation, 0, 4);
         }
         validateBoolean(values, "notifications.login-failures.enabled");
+        validateBoolean(values, "notifications.new-address.enabled");
         validateBoolean(values, "notifications.discord.enabled");
         validateBoolean(values, "notifications.telegram.enabled");
         for (String path : List.of("session.enabled", "session.persistent", "session.verify-ip",
@@ -142,14 +144,14 @@ public final class ConfigManager {
         }
     }
 
-    private void migrateNotificationSettings(File configFile, Map<String, Object> values,
-                                             boolean sectionPresent) throws Exception {
-        if (sectionPresent) return;
+    private void migrateNotificationSettings(File configFile, Map<String, Object> values, Yaml yaml) throws Exception {
         String block = "\n\n# Security alerts. Passwords and raw IP addresses are never sent.\n"
                 + "notifications:\n"
                 + "  login-failures:\n"
                 + "    enabled: false\n"
                 + "    cooldown-seconds: 300\n"
+                + "  new-address:\n"
+                + "    enabled: false\n"
                 + "  discord:\n"
                 + "    enabled: false\n"
                 + "    webhook-url: \"\"\n"
@@ -160,10 +162,22 @@ public final class ConfigManager {
                 + "    chat-id: \"\"\n"
                 + "    bot-token-env: \"${ENV:AUTHSECURED_TELEGRAM_BOT_TOKEN}\"\n"
                 + "    chat-id-env: \"${ENV:AUTHSECURED_TELEGRAM_CHAT_ID}\"\n";
-        java.nio.file.Path target = configFile.toPath();
-        java.nio.file.Path temporary = target.resolveSibling(configFile.getName() + ".tmp");
+        flatten(yaml.load(block)).forEach(values::putIfAbsent);
+        var target = configFile.toPath();
+        String migrated = Files.readString(target) + block;
+        // Flow mappings and explicitly ended documents cannot safely take an appended block.
         try {
-            Files.writeString(temporary, Files.readString(target) + block);
+            if (!(yaml.load(migrated) instanceof Map<?, ?> root) || !flatten(root).equals(values)) {
+                logger.warning("Keeping config.yml unchanged because appending notifications would change existing settings.");
+                return;
+            }
+        } catch (YAMLException e) {
+            logger.warning("Cannot append notifications to this YAML layout. Keeping config.yml unchanged.");
+            return;
+        }
+        var temporary = Files.createTempFile(target.getParent(), "config.yml.", ".tmp");
+        try {
+            Files.writeString(temporary, migrated);
             try {
                 Files.setPosixFilePermissions(temporary, Files.getPosixFilePermissions(target));
             } catch (UnsupportedOperationException ignored) {
@@ -177,16 +191,6 @@ public final class ConfigManager {
         } finally {
             Files.deleteIfExists(temporary);
         }
-        values.put("notifications.login-failures.enabled", false);
-        values.put("notifications.login-failures.cooldown-seconds", 300);
-        values.put("notifications.discord.enabled", false);
-        values.put("notifications.discord.webhook-url", "");
-        values.put("notifications.discord.webhook-url-env", "${ENV:AUTHSECURED_DISCORD_WEBHOOK}");
-        values.put("notifications.telegram.enabled", false);
-        values.put("notifications.telegram.bot-token", "");
-        values.put("notifications.telegram.chat-id", "");
-        values.put("notifications.telegram.bot-token-env", "${ENV:AUTHSECURED_TELEGRAM_BOT_TOKEN}");
-        values.put("notifications.telegram.chat-id-env", "${ENV:AUTHSECURED_TELEGRAM_CHAT_ID}");
         logger.info("Added Discord and Telegram notification settings to config.yml.");
     }
 

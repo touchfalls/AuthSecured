@@ -14,6 +14,7 @@ dependencies {
     compileOnly("org.apache.logging.log4j:log4j-core:2.26.1") { isTransitive = false }
     testImplementation("io.papermc.paper:paper-api:${property("paperApiVersion")}")
     testImplementation("org.junit.jupiter:junit-jupiter-api:6.1.3")
+    testImplementation("org.mockito:mockito-core:5.11.0")
     testRuntimeOnly("org.junit.jupiter:junit-jupiter-engine:6.1.3")
 }
 

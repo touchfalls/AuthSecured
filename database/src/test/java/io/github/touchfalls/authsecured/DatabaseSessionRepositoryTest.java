@@ -61,6 +61,7 @@ class DatabaseSessionRepositoryTest {
 
         // Save session
         repository.save(session).join();
+        assertEquals(playerUuid, repository.findById(session.getId()).join().orElseThrow().getPlayerUuid());
 
         // Revoke session
         repository.revoke(session.getId()).join();

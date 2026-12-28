@@ -1,6 +1,8 @@
 package io.github.touchfalls.authsecured.fabric;
 
 import io.github.touchfalls.authsecured.bootstrap.DependencyContainer;
+import io.github.touchfalls.authsecured.domain.auth.AuthResult;
+import io.github.touchfalls.authsecured.bootstrap.MaintenanceService;
 import io.github.touchfalls.authsecured.fabric.adapter.FabricAuthPlatform;
 import io.github.touchfalls.authsecured.fabric.adapter.FabricLogger;
 import io.github.touchfalls.authsecured.fabric.adapter.FabricPlayerRestrictionAdapter;
@@ -124,14 +126,17 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
             }
 
             byte[] ipHash = container.getIpHashService().hashIp(address);
-            container.getSessionService().isValidActiveSession(uuid, ipHash)
-                    .thenCompose(valid -> {
-                        if (valid) {
+            container.getAuthService().restoreSession(uuid, player.getName().getString(), ipHash)
+                    .thenCompose(result -> {
+                        if (result == AuthResult.SUCCESS || result == AuthResult.SUCCESS_NEW_ADDRESS) {
                             runForCurrentConnection(uuid, connectionId, () -> {
                                 restrictionAdapter.setPlayerAuthenticated(uuid);
                                 container.getAuthenticationTimeoutService().clear(uuid);
                                 platform.sendMessage(uuid, config.getMessage("messages.session-restored",
                                         "§aSession restored automatically!"));
+                                if (result == AuthResult.SUCCESS_NEW_ADDRESS) {
+                                    platform.sendMessage(uuid, config.getMessage("messages.login-new-address", "§eLogin from a new address."));
+                                }
                             });
                             return java.util.concurrent.CompletableFuture.completedFuture(null);
                         }
@@ -171,9 +176,13 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
 
     private void registerAuthenticationTimeout() {
         ServerTickEvents.END_SERVER_TICK.register(server -> {
-            if (!initialized || ++timeoutTickCounter < 20) return;
+            if (!initialized) return;
+            timeoutTickCounter++;
+            if (timeoutTickCounter % MaintenanceService.POLL_INTERVAL_TICKS == 0) {
+                container.getMaintenanceService().runIfDue(System.currentTimeMillis());
+            }
+            if (timeoutTickCounter < 20) return;
             timeoutTickCounter = 0;
-            container.getMaintenanceService().runIfDue(System.currentTimeMillis());
             for (ServerPlayer player : server.getPlayerList().getPlayers()) {
                 if (!restrictionAdapter.isAuthenticated(player.getUUID())) {
                     container.getAuthenticationTimeoutService().ensureStarted(player.getUUID());

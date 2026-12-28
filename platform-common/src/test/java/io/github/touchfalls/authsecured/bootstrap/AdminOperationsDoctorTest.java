@@ -4,6 +4,9 @@ import io.github.touchfalls.authsecured.application.SecurityService;
 import io.github.touchfalls.authsecured.application.SessionService;
 import io.github.touchfalls.authsecured.infrastructure.config.ConfigManager;
 import io.github.touchfalls.authsecured.infrastructure.database.DatabaseManager;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Channel;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Status;
 import io.github.touchfalls.authsecured.ports.AuthPlatform;
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import org.junit.jupiter.api.Test;
@@ -15,6 +18,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
@@ -76,6 +80,52 @@ class AdminOperationsDoctorTest {
 
     private List<String> doctor(String databaseType, boolean secretFromEnvironment,
                                 boolean verifyIp, boolean onlineMode) {
+        return operations(databaseType, secretFromEnvironment, verifyIp, onlineMode,
+                new WebhookSecurityNotifier(false, false, false, "", false, "", "", 300, mock(PlatformLogger.class)))
+                .doctor().join();
+    }
+
+    @Test
+    void doctorSummaryIgnoresCustomMessageColors() throws IOException {
+        Path lang = Files.createDirectories(directory.resolve("lang"));
+        Files.writeString(lang.resolve("messages_en.yml"), """
+                messages:
+                  admin-doctor-check-fail: '[FAIL] {message}'
+                  admin-doctor-problems: 'problems'
+                  admin-doctor-healthy: 'healthy'
+                """);
+        assertEquals("problems", doctor("sqlite", true, false, false).getLast());
+        Files.writeString(lang.resolve("messages_en.yml"), """
+                messages:
+                  admin-doctor-title: '&cDiagnostics'
+                  admin-doctor-healthy: 'healthy'
+                """);
+        assertEquals("healthy", doctor("sqlite", true, true, false).getLast());
+    }
+
+    @Test
+    void doctorReportsEachActiveChannelWithoutContactingProviders() {
+        WebhookSecurityNotifier notifier = mock(WebhookSecurityNotifier.class);
+        when(notifier.isEnabled()).thenReturn(true);
+        when(notifier.status(Channel.DISCORD)).thenReturn(Status.READY);
+        when(notifier.status(Channel.TELEGRAM)).thenReturn(Status.INVALID);
+        var lines = operations("sqlite", true, true, true, notifier).doctor().join();
+        assertTrue(lines.stream().anyMatch(line -> line.contains("[OK]") && line.contains("[Discord] Configured")));
+        assertTrue(failed(lines, "[Telegram] Invalid configuration"));
+        verify(notifier, never()).test(anyList());
+    }
+
+    @Test
+    void testOutputContainsOnlyChannelStatusAndHttpCode() {
+        WebhookSecurityNotifier notifier = mock(WebhookSecurityNotifier.class);
+        when(notifier.test(List.of(Channel.TELEGRAM))).thenReturn(CompletableFuture.completedFuture(List.of(
+                new WebhookSecurityNotifier.Result(Channel.TELEGRAM, Status.HTTP_ERROR, 403))));
+        var lines = operations("sqlite", true, true, true, notifier).testNotifications(List.of(Channel.TELEGRAM)).join();
+        assertEquals(List.of("§c[Telegram] Delivery failed (HTTP 403)."), lines);
+    }
+
+    private AdminOperations operations(String databaseType, boolean secretFromEnvironment, boolean verifyIp,
+                                       boolean onlineMode, WebhookSecurityNotifier notifier) {
         ConfigManager config = new ConfigManager(directory.toFile(), mock(PlatformLogger.class));
         assertTrue(config.loadConfigurations());
         DependencyContainer container = mock(DependencyContainer.class);
@@ -86,6 +136,7 @@ class AdminOperationsDoctorTest {
         when(container.getConfigManager()).thenReturn(config);
         when(container.getDatabaseManager()).thenReturn(database);
         when(container.getSecurityService()).thenReturn(security);
+        when(container.getSecurityNotifier()).thenReturn(notifier);
         when(container.getSessionService()).thenReturn(sessions);
         when(container.getPlatform()).thenReturn(platform);
         when(container.getRateLimitBackend()).thenReturn("memory");
@@ -96,7 +147,7 @@ class AdminOperationsDoctorTest {
         when(sessions.isVerifyIp()).thenReturn(verifyIp);
         when(platform.isOnlineMode()).thenReturn(onlineMode);
         when(container.isIpHashSecretFromEnvironment()).thenReturn(secretFromEnvironment);
-        return new AdminOperations(container).doctor().join();
+        return new AdminOperations(container);
     }
 
     private void writeConfig(String yaml) throws IOException {

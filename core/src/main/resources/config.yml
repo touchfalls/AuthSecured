@@ -36,9 +36,10 @@ database:
 
 security:
   ip-hashing:
-    # Private HMAC secret used to anonymize IP addresses. Set a long, random,
-    # stable value in the named environment variable before public deployment.
-    # Changing it invalidates IP-bound sessions and rate-limit identities.
+    # Without this variable, AuthSecured generates ip-secret.key. Back it up.
+    # Servers sharing a database or Redis need the same long, random secret.
+    # Changing it invalidates IP-bound sessions and rate-limit identities
+    # and makes existing two-factor secrets unreadable.
     secret-env: "${ENV:AUTHSECURED_IP_SECRET}"
 
   password:
@@ -58,7 +59,7 @@ security:
 
   rate-limit:
     login:
-      # Limit failed attempts against one account name.
+      # Each full quiet window removes one stored failure before the next attempt.
       per-account:
         max-attempts: 5
         window-seconds: 600
@@ -132,6 +133,7 @@ admin:
     # Fabric uses vanilla permission levels 0..4 for each operation.
     status: 2
     doctor: 3
+    notifications: 3
     reload: 3
     session: 3
     audit: 3
@@ -183,7 +185,13 @@ notifications:
     # Send a privacy-safe alert after a failed login. Passwords and raw IPs are
     # never included. Repeated alerts for one player are limited by cooldown.
     enabled: false
+    # Both alert types use this interval, tracked separately per player and type.
     cooldown-seconds: 300      # Allowed range: 10..86400
+
+  new-address:
+    # Notify on a successful login or session restore from a changed address.
+    # Only the player name is sent. Requires a configured channel and restart.
+    enabled: false
 
   discord:
     # Enable this channel and configure one of the two values below.

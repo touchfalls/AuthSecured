@@ -114,14 +114,12 @@ class UnifiedCommandServiceTest {
     void testExecuteLogout() {
         UUID playerUuid = UUID.randomUUID();
         when(restrictionAdapter.isAuthenticated(playerUuid)).thenReturn(true);
-        SessionService sessionService = mock(SessionService.class);
-        when(authService.getSessionService()).thenReturn(sessionService);
-        when(sessionService.revokeActiveSessionForPlayer(playerUuid))
+        when(authService.revokeSavedSessions(playerUuid))
                 .thenReturn(CompletableFuture.completedFuture(null));
 
         commandExecutor.executeLogout(playerUuid).join();
 
-        verify(sessionService).revokeActiveSessionForPlayer(playerUuid);
+        verify(authService).revokeSavedSessions(playerUuid);
         verify(restrictionAdapter).setPlayerUnauthenticated(playerUuid, null);
         verify(platform).sendMessage(eq(playerUuid), anyString());
     }
@@ -216,7 +214,7 @@ class UnifiedCommandServiceTest {
 
         commandExecutor.executeLogout(playerUuid).join();
 
-        verify(authService, never()).getSessionService();
+        verify(authService, never()).revokeSavedSessions(playerUuid);
         verify(restrictionAdapter, never()).setPlayerUnauthenticated(any(), any());
         verify(platform).sendMessage(eq(playerUuid), anyString());
     }
@@ -246,7 +244,7 @@ class UnifiedCommandServiceTest {
 
         commandExecutor.executeSessions(playerUuid, true).join();
 
-        verify(authService, never()).getSessionService();
+        verify(authService, never()).revokeSavedSessions(playerUuid);
     }
 
     @Test

@@ -16,7 +16,9 @@ import java.util.function.Supplier;
 
 /** Starts database maintenance from platform ticks without doing cleanup on the server thread. */
 public final class MaintenanceService implements AutoCloseable {
-    private static final long MAX_SESSION_REFRESH_INTERVAL_SECONDS = 60;
+    // At 20 TPS, poll twice per half-second refresh of a one-second session.
+    public static final int POLL_INTERVAL_TICKS = 5;
+    private static final long MAX_SESSION_REFRESH_INTERVAL_MILLIS = 60_000;
 
     private final SessionService sessions;
     private final SecurityService security;
@@ -30,6 +32,7 @@ public final class MaintenanceService implements AutoCloseable {
     private final AtomicLong nextRunMillis = new AtomicLong();
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicLong nextSessionRefreshMillis = new AtomicLong();
+    private volatile long scheduledTimeoutSeconds;
     private final AtomicBoolean refreshingSessions = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
     private volatile int intervalSeconds;
@@ -85,13 +88,17 @@ public final class MaintenanceService implements AutoCloseable {
      * while its player is still connected, even with a session timeout below a minute.
      */
     CompletableFuture<Void> refreshSessionsIfDue(long nowMillis) {
-        if (closed.get() || !sessions.isEnabled() || !sessions.isExtendWhileOnline()
-                || nowMillis < nextSessionRefreshMillis.get() || !refreshingSessions.compareAndSet(false, true)) {
+        if (closed.get() || !sessions.isEnabled() || !sessions.isExtendWhileOnline()) {
             return CompletableFuture.completedFuture(null);
         }
-        long refreshSeconds = Math.max(1, Math.min(MAX_SESSION_REFRESH_INTERVAL_SECONDS,
-                sessions.getTimeoutSeconds() / 2));
-        nextSessionRefreshMillis.set(nowMillis + refreshSeconds * 1_000L);
+        long timeoutSeconds = sessions.getTimeoutSeconds();
+        if (timeoutSeconds == scheduledTimeoutSeconds && nowMillis < nextSessionRefreshMillis.get()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        if (!refreshingSessions.compareAndSet(false, true)) return CompletableFuture.completedFuture(null);
+        scheduledTimeoutSeconds = timeoutSeconds;
+        long refreshMillis = Math.min(MAX_SESSION_REFRESH_INTERVAL_MILLIS, timeoutSeconds * 500L);
+        nextSessionRefreshMillis.set(nowMillis + refreshMillis);
         CompletableFuture<Void> refresh;
         try {
             refresh = sessions.extendActiveSessions(Set.copyOf(authenticatedPlayers.get()));

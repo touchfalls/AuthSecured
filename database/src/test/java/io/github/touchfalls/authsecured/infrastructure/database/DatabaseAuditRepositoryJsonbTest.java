@@ -2,7 +2,6 @@ package io.github.touchfalls.authsecured.infrastructure.database;
 
 import io.github.touchfalls.authsecured.domain.security.SecurityEvent;
 import io.github.touchfalls.authsecured.domain.security.SecurityEventType;
-import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import org.junit.jupiter.api.Test;
 
 import javax.sql.DataSource;
@@ -40,7 +39,7 @@ class DatabaseAuditRepositoryJsonbTest {
         when(connection.prepareStatement(anyString())).thenReturn(statement);
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
-            new DatabaseAuditRepository(dataSource, executor, postgres, mock(PlatformLogger.class))
+            new DatabaseAuditRepository(dataSource, executor, postgres)
                     .recordSecurityEvent(new SecurityEvent(null, 1L, SecurityEventType.LOGIN_SUCCESS,
                             new byte[]{1}, "{}", Instant.now()))
                     .join();

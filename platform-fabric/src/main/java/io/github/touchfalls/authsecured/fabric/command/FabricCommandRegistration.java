@@ -3,6 +3,7 @@ package io.github.touchfalls.authsecured.fabric.command;
 import io.github.touchfalls.authsecured.bootstrap.AdminOperations;
 import io.github.touchfalls.authsecured.domain.auth.TemporaryPasswordReset;
 import io.github.touchfalls.authsecured.fabric.AuthSecuredFabricMod;
+import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Channel;
 import io.github.touchfalls.authsecured.ports.UnifiedCommandExecutor;
 import io.github.touchfalls.authsecured.util.SecretRedactor;
 import com.mojang.brigadier.CommandDispatcher;
@@ -149,10 +150,24 @@ public final class FabricCommandRegistration {
         root.then(Commands.literal("doctor")
                 .requires(source -> permitted(mod, source, "doctor", 3))
                 .executes(context -> completeLines(mod, context.getSource(), operations(mod).doctor())));
+        root.then(Commands.literal("notifications")
+                .requires(source -> permitted(mod, source, "notifications", 3))
+                .executes(context -> {
+                    send(context.getSource(), message(mod, "messages.admin-notifications-usage",
+                            "&e/authadmin notifications test [discord|telegram]"));
+                    return 1;
+                })
+                .then(Commands.literal("test")
+                        .executes(context -> completeLines(mod, context.getSource(),
+                                operations(mod).testNotifications(List.of(Channel.values()))))
+                        .then(Commands.literal("discord").executes(context -> completeLines(mod, context.getSource(),
+                                operations(mod).testNotifications(List.of(Channel.DISCORD)))))
+                        .then(Commands.literal("telegram").executes(context -> completeLines(mod, context.getSource(),
+                                operations(mod).testNotifications(List.of(Channel.TELEGRAM)))))));
         root.then(Commands.literal("reload")
                 .requires(source -> permitted(mod, source, "reload", 3))
                 .executes(context -> {
-                    boolean reloaded = mod.getContainer().reloadConfig();
+                    boolean reloaded = operations(mod).reload(actor(context.getSource()));
                     send(context.getSource(), message(mod,
                             reloaded ? "messages.admin-reloaded" : "messages.admin-reload-failed",
                             reloaded ? "&aConfiguration and localization reloaded."
@@ -172,7 +187,7 @@ public final class FabricCommandRegistration {
                         .then(Commands.argument("seconds", IntegerArgumentType.integer(1, 2_592_000))
                                 .executes(context -> {
                                     int seconds = IntegerArgumentType.getInteger(context, "seconds");
-                                    operations(mod).setSessionTimeoutSeconds(seconds);
+                                    operations(mod).setSessionTimeoutSeconds(seconds, actor(context.getSource()));
                                     send(context.getSource(), message(mod, "messages.admin-session-changed",
                                             "&aSession timeout changed immediately to &e{seconds} seconds&a. "
                                                     + "Update config.yml to keep it after restart.",

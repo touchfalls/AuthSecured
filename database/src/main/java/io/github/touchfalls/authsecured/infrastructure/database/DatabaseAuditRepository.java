@@ -4,7 +4,6 @@ import io.github.touchfalls.authsecured.domain.auth.LoginAttempt;
 import io.github.touchfalls.authsecured.domain.security.SecurityEvent;
 import io.github.touchfalls.authsecured.domain.security.AuditEntry;
 import io.github.touchfalls.authsecured.ports.AuditRepository;
-import io.github.touchfalls.authsecured.ports.PlatformLogger;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -24,19 +23,16 @@ public class DatabaseAuditRepository implements AuditRepository {
     private final DataSource dataSource;
     private final ExecutorService executor;
     private final boolean isPostgres;
-    private final PlatformLogger logger;
 
-    public DatabaseAuditRepository(DataSource dataSource, ExecutorService executor, boolean isPostgres,
-                                   PlatformLogger logger) {
+    public DatabaseAuditRepository(DataSource dataSource, ExecutorService executor, boolean isPostgres) {
         this.dataSource = dataSource;
         this.executor = executor;
         this.isPostgres = isPostgres;
-        this.logger = logger;
     }
 
     @Override
     public CompletableFuture<Void> recordLoginAttempt(LoginAttempt attempt) {
-        return CompletableFuture.runAsync(() -> {
+        return DatabaseTasks.runAsync(() -> {
             String sql = "INSERT INTO login_attempts (account_id, ip_hash, success, reason, created_at) " +
                     "VALUES (?, ?, ?, ?, ?)";
             try (Connection conn = dataSource.getConnection();
@@ -58,14 +54,14 @@ public class DatabaseAuditRepository implements AuditRepository {
                 }
                 stmt.executeUpdate();
             } catch (SQLException e) {
-                logger.warning("Failed to record a login audit entry. Database details are hidden.");
+                throw new IllegalStateException("Failed to record login attempt", e);
             }
         }, executor);
     }
 
     @Override
     public CompletableFuture<Void> recordSecurityEvent(SecurityEvent event) {
-        return CompletableFuture.runAsync(() -> {
+        return DatabaseTasks.runAsync(() -> {
             String sql = "INSERT INTO security_events (account_id, event_type, ip_hash, metadata, created_at) " +
                     "VALUES (?, ?, ?, ?, ?)";
             try (Connection conn = dataSource.getConnection();
@@ -90,14 +86,14 @@ public class DatabaseAuditRepository implements AuditRepository {
                 }
                 stmt.executeUpdate();
             } catch (SQLException e) {
-                logger.warning("Failed to record a security audit entry. Database details are hidden.");
+                throw new IllegalStateException("Failed to record security event", e);
             }
         }, executor);
     }
 
     @Override
     public CompletableFuture<Void> purgeOldRecords(int loginAttemptsDays, int securityEventsDays) {
-        return CompletableFuture.runAsync(() -> {
+        return DatabaseTasks.runAsync(() -> {
             Instant loginThreshold = Instant.now().minusSeconds(loginAttemptsDays * 86400L);
             Instant eventThreshold = Instant.now().minusSeconds(securityEventsDays * 86400L);
 
@@ -120,7 +116,7 @@ public class DatabaseAuditRepository implements AuditRepository {
                     stmt.executeUpdate();
                 }
             } catch (SQLException e) {
-                logger.warning("Failed to purge audit records. Database details are hidden.");
+                throw new IllegalStateException("Failed to purge audit records", e);
             }
         }, executor);
     }
@@ -129,7 +125,7 @@ public class DatabaseAuditRepository implements AuditRepository {
     public CompletableFuture<List<AuditEntry>> findRecent(int limit, String usernameNormalized) {
         int safeLimit = Math.max(1, Math.min(limit, 100));
         String normalized = usernameNormalized == null ? "" : usernameNormalized;
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             List<AuditEntry> entries = new ArrayList<>();
             readLoginAttempts(entries, safeLimit, normalized);
             readSecurityEvents(entries, safeLimit, normalized);
