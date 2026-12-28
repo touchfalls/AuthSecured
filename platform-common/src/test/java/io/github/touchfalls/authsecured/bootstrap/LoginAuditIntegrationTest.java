@@ -71,6 +71,26 @@ class LoginAuditIntegrationTest {
     }
 
     @Test
+    void importedEasyAuthAccountCanLogInImmediately() throws Exception {
+        try (var container = start()) {
+            Path easyAuthDb = directory.resolve("easyauth.db");
+            String hash = new io.github.touchfalls.authsecured.infrastructure.security.Argon2PasswordHasher(
+                    8192, 1, 1, 32, 16).hash("SafeExample42".toCharArray());
+            UUID uuid = UUID.randomUUID();
+            try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + easyAuthDb);
+                 var statement = connection.createStatement()) {
+                statement.execute("CREATE TABLE easyauth (username TEXT UNIQUE NOT NULL, uuid TEXT NULL, data TEXT NOT NULL)");
+                statement.execute("INSERT INTO easyauth (username, uuid, data) VALUES ('Migrated', '" + uuid
+                        + "', '{\"password\":\"" + hash + "\"}')");
+            }
+            var lines = new AdminOperations(container).importEasyAuth(easyAuthDb.toString(), null).join();
+            assertTrue(lines.getFirst().contains("1 imported"), lines.toString());
+            assertEquals(SUCCESS, container.getAuthService()
+                    .login(uuid, "Migrated", "SafeExample42".toCharArray(), new byte[]{1}).join());
+        }
+    }
+
+    @Test
     void lostAuditRowIsReportedByDoctorAndDoesNotUndoRegistration() throws Exception {
         try (var container = start()) {
             try (var connection = container.getDatabaseManager().getDataSource().getConnection();

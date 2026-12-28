@@ -30,11 +30,13 @@ FABRIC_API_PROJECT = "P7dR8mSH"
 USER_AGENT = "touchfalls/AuthSecured release script (github.com/touchfalls/AuthSecured)"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-FABRIC_TARGETS = [
+PAPER_GAME_VERSIONS = [
     "1.21", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8",
-    "1.21.9", "1.21.10", "1.21.11", "26.1", "26.1.1", "26.1.2", "26.2", "26.3",
+    "1.21.9", "1.21.10", "1.21.11", "26.1", "26.1.1", "26.1.2", "26.2", "26.3", "26.4", "26.4.1",
 ]
-PAPER_LOADERS = ["paper", "purpur"]
+FABRIC_EXACT_TARGETS = ["1.21.1", "1.21.11"]
+FABRIC_26_VERSIONS = ["26.1", "26.1.1", "26.1.2", "26.2", "26.3", "26.4", "26.4.1"]
+PAPER_LOADERS = ["paper", "purpur", "folia"]
 
 
 def project_version() -> str:
@@ -94,11 +96,11 @@ def plan(version: str, changelog: str):
         "data": {
             "version_number": version,
             "loaders": PAPER_LOADERS,
-            "game_versions": FABRIC_TARGETS,
+            "game_versions": PAPER_GAME_VERSIONS,
             "dependencies": [],
         },
     }]
-    for minecraft in FABRIC_TARGETS:
+    for minecraft in FABRIC_EXACT_TARGETS:
         uploads.append({
             "file": libs / f"authsecured-fabric-{version}+mc{minecraft}.jar",
             "data": {
@@ -108,6 +110,15 @@ def plan(version: str, changelog: str):
                 "dependencies": [{"project_id": FABRIC_API_PROJECT, "dependency_type": "required"}],
             },
         })
+    uploads.append({
+        "file": libs / f"authsecured-fabric-{version}+mc26.x.jar",
+        "data": {
+            "version_number": f"{version}+mc26.x",
+            "loaders": ["fabric"],
+            "game_versions": FABRIC_26_VERSIONS,
+            "dependencies": [{"project_id": FABRIC_API_PROJECT, "dependency_type": "required"}],
+        },
+    })
     for upload in uploads:
         upload["data"].update({
             "name": f"AuthSecured {version}",

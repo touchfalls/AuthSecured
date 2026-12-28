@@ -28,7 +28,8 @@ import java.util.function.Function;
 public final class AuthAdminCommand implements TabExecutor {
 
     private static final List<String> SUBCOMMANDS = List.of(
-            "status", "doctor", "notifications", "reload", "session", "audit", "unlock", "unregister", "resetpassword");
+            "status", "doctor", "notifications", "reload", "session", "audit",
+            "unlock", "unregister", "resetpassword", "import");
 
     private final DependencyContainer container;
     private final AdminOperations operations;
@@ -74,9 +75,21 @@ public final class AuthAdminCommand implements TabExecutor {
                     target -> operations.unregister(target, actor(sender)),
                     "messages.admin-account-unregistered", "&aAccount unregistered.");
             case "resetpassword" -> handleTemporaryPassword(sender, args);
+            case "import" -> handleImport(sender, args);
             default -> sendUsage(sender);
         }
         return true;
+    }
+
+    private void handleImport(CommandSender sender, String[] args) {
+        if (args.length < 3 || !"easyauth".equalsIgnoreCase(args[1])) {
+            sender.sendMessage(message("messages.admin-import-usage",
+                    "&e/authadmin import easyauth <sqlite-file>"));
+            return;
+        }
+        String path = String.join(" ", Arrays.copyOfRange(args, 2, args.length));
+        operations.importEasyAuth(path, actor(sender))
+                .whenComplete((lines, error) -> sendResult(sender, lines, error));
     }
 
     private void handleNotifications(CommandSender sender, String[] args) {
@@ -266,6 +279,9 @@ public final class AuthAdminCommand implements TabExecutor {
         if (args.length == 1) {
             return filter(SUBCOMMANDS.stream().filter(value -> hasPermission(sender, value)).toList(), args[0]);
         }
+        if (args.length == 2 && "import".equalsIgnoreCase(args[0]) && hasPermission(sender, "import")) {
+            return filter(List.of("easyauth"), args[1]);
+        }
         if (args.length >= 2 && "notifications".equalsIgnoreCase(args[0]) && hasPermission(sender, "notifications")) {
             if (args.length == 2) return filter(List.of("test"), args[1]);
             if (args.length == 3 && "test".equalsIgnoreCase(args[1])) {
@@ -303,7 +319,7 @@ public final class AuthAdminCommand implements TabExecutor {
 
     private void sendUsage(CommandSender sender) {
         sender.sendMessage(message("messages.admin-usage",
-                "&e/authadmin <status|doctor|notifications|reload|session|audit|unlock|unregister|resetpassword>"));
+                "&e/authadmin <status|doctor|notifications|reload|session|audit|unlock|unregister|resetpassword|import>"));
     }
 
     private String message(String key, String fallback) {

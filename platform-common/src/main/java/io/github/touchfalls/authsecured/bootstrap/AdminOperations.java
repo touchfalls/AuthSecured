@@ -3,6 +3,7 @@ package io.github.touchfalls.authsecured.bootstrap;
 import io.github.touchfalls.authsecured.domain.auth.TemporaryPasswordReset;
 import io.github.touchfalls.authsecured.domain.security.AuditEntry;
 import io.github.touchfalls.authsecured.domain.security.SecurityEventType;
+import io.github.touchfalls.authsecured.infrastructure.database.EasyAuthImporter;
 import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier;
 import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Channel;
 import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Status;
@@ -178,6 +179,34 @@ public final class AdminOperations {
         return container.getSecurityNotifier().test(channels).thenApply(results -> results.stream()
                 .map(result -> notificationMessage(result.channel(), result.status(), result.httpStatus()))
                 .toList());
+    }
+
+    public CompletableFuture<List<String>> importEasyAuth(String rawPath, UUID actor) {
+        if (rawPath == null || rawPath.isBlank()) {
+            return CompletableFuture.completedFuture(List.of(message("messages.admin-import-usage",
+                    "&e/authadmin import easyauth <sqlite-file>")));
+        }
+        java.nio.file.Path source;
+        try {
+            source = java.nio.file.Path.of(rawPath.strip());
+        } catch (java.nio.file.InvalidPathException invalid) {
+            return CompletableFuture.completedFuture(List.of(message("messages.admin-import-failed",
+                    "&cEasyAuth import failed. Check the file path and server log.")));
+        }
+        return EasyAuthImporter.importFromSqlite(source, container.getAccountRepository())
+                .thenApply(result -> {
+                    auditAdmin(actor, "import_easyauth", Integer.toString(result.imported()));
+                    return List.of(message("messages.admin-import-complete",
+                            "&aEasyAuth import finished: &f{imported} imported&a, &e{existing} already existed&a, &7{invalid} skipped.",
+                            Map.of("imported", Integer.toString(result.imported()),
+                                    "existing", Integer.toString(result.skippedExisting()),
+                                    "invalid", Integer.toString(result.skippedInvalid()))));
+                })
+                .exceptionally(error -> {
+                    container.getPlatform().getLogger().warning("EasyAuth import failed. File details are hidden.");
+                    return List.of(message("messages.admin-import-failed",
+                            "&cEasyAuth import failed. Check the file path and server log."));
+                });
     }
 
     private String notificationMessage(Channel channel, Status status, int httpStatus) {

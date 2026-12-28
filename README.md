@@ -1,15 +1,16 @@
-# AuthSecured 1.3.2
+# AuthSecured 1.4.0
 
 AuthSecured is one authentication codebase delivered as either a server plugin
 or a Fabric server mod. It supports Minecraft 1.21 through the current stable
-release, 26.3.
+release, 26.4.1.
 
 ## Platforms
 
-- Paper, Purpur, Folia, Spigot, and Leaf: install `authsecured-paper-1.3.2.jar`
+- Paper, Purpur, Folia, Spigot, and Leaf: install `authsecured-paper-1.4.0.jar`
   in `plugins/`.
-- Fabric: install the JAR whose `+mc...` suffix exactly matches the Minecraft
-  version in `mods/`, together with the matching Fabric API release.
+- Fabric: install `authsecured-fabric-1.4.0+mc26.x.jar` for any `26.x` release
+  (`26.1`–`26.4.1`), or the exact `+mc1.21.1` / `+mc1.21.11` JAR in `mods/`,
+  together with the matching Fabric API release.
 - Minecraft 1.21.x requires Java 21. Minecraft 26.x requires Java 25 or newer.
 
 The complete target list and Fabric API mapping are documented in
@@ -17,7 +18,9 @@ The complete target list and Fabric API mapping are documented in
 
 ## Features
 
-- Argon2id password hashing through Bouncy Castle.
+- Argon2id password hashing through Bouncy Castle, plus transparent verification
+  and automatic Argon2id upgrade for migrated Argon2i and BCrypt hashes.
+- EasyAuth SQLite migration via `/authadmin import easyauth <sqlite-file>`.
 - SQLite by default, with PostgreSQL support and HikariCP connection pooling.
 - Account and IP rate limiting through Redis or an in-memory fallback.
 - Optional reconnect sessions with persistent/non-persistent storage and IP
@@ -41,7 +44,7 @@ The complete target list and Fabric API mapping are documented in
 
 ## Build
 
-Requirements: Bash and a JDK capable of running Gradle 9.5.1. Gradle toolchains
+Requirements: Bash and a JDK capable of running Gradle 9.9.0. Gradle toolchains
 select Java 21 for Minecraft 1.21.x and Java 25-compatible bytecode for 26.x.
 
 ```bash
@@ -50,8 +53,8 @@ select Java 21 for Minecraft 1.21.x and Java 25-compatible bytecode for 26.x.
 
 This runs every unit/integration test and builds:
 
-- `build/libs/authsecured-paper-1.3.2.jar`
-- `build/libs/authsecured-fabric-1.3.2+mc26.3.jar`
+- `build/libs/authsecured-paper-1.4.0.jar`
+- `build/libs/authsecured-fabric-1.4.0+mc26.x.jar`
 
 Build every supported Fabric target:
 
@@ -123,10 +126,13 @@ target different server APIs.
 | `/authadmin unlock <player>` | unlock an account | `authsecured.admin.unlock` / level 3 |
 | `/authadmin unregister <player>` | delete an account | `authsecured.admin.unregister` / level 4 |
 | `/authadmin resetpassword <player>` | generate an expiring temporary password | `authsecured.admin.resetpassword` / level 4 |
+| `/authadmin import easyauth <sqlite-file>` | import accounts from an EasyAuth SQLite database | `authsecured.admin.import` / level 4 |
 
-Paper permission plugins may grant one operation or the parent
-`authsecured.admin` permission. Fabric permission levels are configurable per
-operation in `admin.fabric-permission-levels`.
+Paper permission plugins and Fabric permission mods supporting
+`fabric-permissions-api` (such as LuckPerms) may grant one operation
+(`authsecured.admin.<operation>`) or the parent `authsecured.admin` node. When
+no Fabric permission provider sets a node, Fabric falls back to the vanilla OP
+levels in `admin.fabric-permission-levels`.
 
 Both alert types are off by default. Enable `notifications.login-failures.enabled`
 for failed attempts or `notifications.new-address.enabled` for successful logins and saved

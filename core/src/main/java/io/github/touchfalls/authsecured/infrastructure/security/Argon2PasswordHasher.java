@@ -3,6 +3,7 @@ package io.github.touchfalls.authsecured.infrastructure.security;
 import io.github.touchfalls.authsecured.ports.PasswordHasher;
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator;
+import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
 import org.bouncycastle.crypto.params.Argon2Parameters;
 
 import java.nio.ByteBuffer;
@@ -57,20 +58,26 @@ public final class Argon2PasswordHasher implements PasswordHasher {
 
     @Override
     public boolean verify(char[] password, String encodedHash) {
-        if (password == null || encodedHash == null || !encodedHash.startsWith("$argon2id$")) {
-            return false;
+        if (password == null || encodedHash == null) return false;
+        if (encodedHash.startsWith("$argon2id$") || encodedHash.startsWith("$argon2i$")) {
+            return verifyArgon2(password, encodedHash);
         }
+        if (isSupportedBcrypt(encodedHash)) {
+            return OpenBSDBCrypt.checkPassword(encodedHash, password);
+        }
+        return false;
+    }
+
+    private boolean verifyArgon2(char[] password, String encodedHash) {
         if (encodedHash.length() > 512) return malformed("excessive length");
         try {
             String[] parts = encodedHash.split("\\$", -1);
-            if (parts.length != 6 || !parts[2].equals("v=19")) return malformed("invalid format or version");
-
-            // parts[0] is empty
-            // parts[1] = argon2id
-            // parts[2] = v=19
-            // parts[3] = m=65536,t=3,p=2
-            // parts[4] = base64 Salt
-            // parts[5] = base64 Hash
+            int type = switch (parts.length == 6 ? parts[1] : "") {
+                case "argon2id" -> Argon2Parameters.ARGON2_id;
+                case "argon2i" -> Argon2Parameters.ARGON2_i;
+                default -> -1;
+            };
+            if (type < 0 || !parts[2].equals("v=19")) return malformed("invalid format or version");
 
             String[] params = parts[3].split(",");
             if (params.length != 3 || !params[0].startsWith("m=")
@@ -94,7 +101,7 @@ public final class Argon2PasswordHasher implements PasswordHasher {
                 return malformed("salt or hash length outside supported bounds");
             }
 
-            byte[] computedHash = generateArgon2idHash(password, salt, m, t, p, expectedHash.length);
+            byte[] computedHash = generateArgon2Hash(type, password, salt, m, t, p, expectedHash.length);
             try {
                 return MessageDigest.isEqual(computedHash, expectedHash);
             } finally {
@@ -105,25 +112,57 @@ public final class Argon2PasswordHasher implements PasswordHasher {
         }
     }
 
-    /**
-     * A hash needs replacing when its memory, iteration, parallelism, salt or output size
-     * differs from the configured values. Malformed hashes are left to {@link #verify}, which
-     * rejects them.
-     */
-    @Override
-    public boolean needsRehash(String encodedHash) {
-        if (encodedHash == null || !encodedHash.startsWith("$argon2id$") || encodedHash.length() > 512) {
+    /** True when the hash can be verified by this hasher (Argon2id, legacy Argon2i or BCrypt). */
+    public static boolean isSupportedHash(String encodedHash) {
+        if (encodedHash == null) return false;
+        if (isSupportedBcrypt(encodedHash)) return true;
+        if (encodedHash.length() > 512) return false;
+        String[] parts = encodedHash.split("\\$", -1);
+        if (parts.length != 6 || (!parts[1].equals("argon2id") && !parts[1].equals("argon2i"))
+                || !parts[2].equals("v=19")) {
             return false;
         }
-        String[] parts = encodedHash.split("\\$", -1);
-        if (parts.length != 6 || !parts[2].equals("v=19")) return false;
-        if (!parts[3].equals("m=" + memoryKib + ",t=" + iterations + ",p=" + parallelism)) return true;
+        String[] params = parts[3].split(",");
+        if (params.length != 3 || !params[0].startsWith("m=")
+                || !params[1].startsWith("t=") || !params[2].startsWith("p=")) {
+            return false;
+        }
         try {
+            int m = Integer.parseInt(params[0].substring(2));
+            int t = Integer.parseInt(params[1].substring(2));
+            int p = Integer.parseInt(params[2].substring(2));
+            if (m < 8 || m > 1_048_576 || t < 1 || t > 20 || p < 1 || p > 16) return false;
+            if (parts[4].length() > 88 || parts[5].length() > 88) return false;
             Base64.Decoder decoder = Base64.getDecoder();
-            return decoder.decode(parts[4]).length != saltLength || decoder.decode(parts[5]).length != hashLength;
+            int saltLen = decoder.decode(parts[4]).length;
+            int hashLen = decoder.decode(parts[5]).length;
+            return saltLen >= 8 && saltLen <= 64 && hashLen >= 16 && hashLen <= 64;
         } catch (IllegalArgumentException exception) {
             return false;
         }
+    }
+
+    private static boolean isSupportedBcrypt(String encodedHash) {
+        if (encodedHash.length() != 60 || !encodedHash.matches("\\$2[aby]\\$[0-9]{2}\\$[./A-Za-z0-9]{53}")) {
+            return false;
+        }
+        int cost = Integer.parseInt(encodedHash.substring(4, 6));
+        return cost >= 4 && cost <= 16;
+    }
+
+    /**
+     * A hash needs replacing when it uses a legacy algorithm (Argon2i/BCrypt) or when its
+     * Argon2id cost, salt or output size differs from the configured values. Malformed hashes
+     * are left to {@link #verify}, which rejects them.
+     */
+    @Override
+    public boolean needsRehash(String encodedHash) {
+        if (!isSupportedHash(encodedHash)) return false;
+        if (!encodedHash.startsWith("$argon2id$")) return true;
+        String[] parts = encodedHash.split("\\$", -1);
+        if (!parts[3].equals("m=" + memoryKib + ",t=" + iterations + ",p=" + parallelism)) return true;
+        Base64.Decoder decoder = Base64.getDecoder();
+        return decoder.decode(parts[4]).length != saltLength || decoder.decode(parts[5]).length != hashLength;
     }
 
     private boolean malformed(String reason) {
@@ -137,9 +176,13 @@ public final class Argon2PasswordHasher implements PasswordHasher {
     }
 
     private byte[] generateArgon2idHash(char[] password, byte[] salt, int memoryKib, int iterations, int parallelism, int hashLen) {
+        return generateArgon2Hash(Argon2Parameters.ARGON2_id, password, salt, memoryKib, iterations, parallelism, hashLen);
+    }
+
+    private byte[] generateArgon2Hash(int type, char[] password, byte[] salt, int memoryKib, int iterations, int parallelism, int hashLen) {
         byte[] passwordBytes = charToByteArray(password);
         try {
-            Argon2Parameters.Builder builder = new Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+            Argon2Parameters.Builder builder = new Argon2Parameters.Builder(type)
                     .withMemoryAsKB(memoryKib)
                     .withIterations(iterations)
                     .withParallelism(parallelism)

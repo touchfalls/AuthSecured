@@ -1,0 +1,110 @@
+package io.github.touchfalls.authsecured;
+
+import io.github.touchfalls.authsecured.domain.account.Account;
+import io.github.touchfalls.authsecured.infrastructure.database.DatabaseManager;
+import io.github.touchfalls.authsecured.infrastructure.database.EasyAuthImporter;
+import io.github.touchfalls.authsecured.infrastructure.database.SqliteAccountRepository;
+import io.github.touchfalls.authsecured.infrastructure.security.Argon2PasswordHasher;
+import io.github.touchfalls.authsecured.ports.PlatformLogger;
+import org.bouncycastle.crypto.generators.OpenBSDBCrypt;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class EasyAuthImporterTest {
+
+    private DatabaseManager databaseManager;
+    private SqliteAccountRepository repository;
+    private static final PlatformLogger LOGGER = new PlatformLogger() {
+        @Override public void info(String message) { }
+        @Override public void warning(String message) { }
+        @Override public void severe(String message) { }
+        @Override public void severe(String message, Throwable throwable) { }
+    };
+
+    @BeforeEach
+    void setUp(@TempDir Path tempDir) {
+        databaseManager = new DatabaseManager(LOGGER, "sqlite", "", 0, "", "", "",
+                tempDir.resolve("auth.db").toString(), 2);
+        repository = new SqliteAccountRepository(databaseManager.getDataSource(), databaseManager.getDbExecutor());
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (databaseManager != null) databaseManager.close();
+    }
+
+    @Test
+    void importsArgon2AndBcryptAccountsSkipsExistingAndInvalidRows(@TempDir Path tempDir) throws Exception {
+        Argon2PasswordHasher hasher = new Argon2PasswordHasher(1024, 1, 1, 16, 8);
+        String argonHash = hasher.hash("StevePass42".toCharArray());
+        String bcryptHash = OpenBSDBCrypt.generate("2b", "AlexPass99".toCharArray(), new byte[16], 4);
+        UUID steveUuid = UUID.randomUUID();
+        UUID existingUuid = UUID.randomUUID();
+
+        repository.save(Account.createNew(existingUuid, "Existing", "existing", argonHash), null).join();
+
+        Path easyAuthDb = tempDir.resolve("easyauth.db");
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + easyAuthDb);
+             Statement stmt = connection.createStatement()) {
+            stmt.execute("""
+                    CREATE TABLE easyauth (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        username TEXT UNIQUE NOT NULL,
+                        username_lower TEXT NOT NULL,
+                        uuid TEXT NULL,
+                        last_ip TEXT NULL,
+                        online_account TEXT NULL,
+                        data TEXT NOT NULL
+                    )""");
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO easyauth (username, username_lower, uuid, data) VALUES (?, ?, ?, ?)")) {
+                // Valid Argon2id with explicit UUID
+                insertRow(insert, "Steve", steveUuid.toString(),
+                        "{\"password\":\"" + argonHash + "\",\"registration_date\":\"2026-01-10T12:00:00Z\"}");
+                // Valid BCrypt with null UUID -> falls back to Minecraft offline UUID
+                insertRow(insert, "Alex", null, "{\"password\":\"" + bcryptHash + "\"}");
+                // Already exists in AuthSecured -> skipped without overwriting
+                insertRow(insert, "Existing", existingUuid.toString(),
+                        "{\"password\":\"" + bcryptHash + "\"}");
+                // Blank password (unregistered / online-mode placeholder) -> skippedInvalid
+                insertRow(insert, "NoPass", UUID.randomUUID().toString(), "{\"password\":\"\"}");
+                // Unsupported hash -> skippedInvalid
+                insertRow(insert, "BadHash", UUID.randomUUID().toString(), "{\"password\":\"plain-text\"}");
+            }
+        }
+
+        EasyAuthImporter.Result result = EasyAuthImporter.importFromSqlite(easyAuthDb, repository).join();
+        assertEquals(new EasyAuthImporter.Result(2, 1, 2), result);
+
+        Account steve = repository.findByUuid(steveUuid).join().orElseThrow();
+        assertTrue(hasher.verify("StevePass42".toCharArray(), steve.getPasswordHash()));
+
+        UUID alexOfflineUuid = UUID.nameUUIDFromBytes("OfflinePlayer:Alex".getBytes(StandardCharsets.UTF_8));
+        Account alex = repository.findByUuid(alexOfflineUuid).join().orElseThrow();
+        assertTrue(hasher.verify("AlexPass99".toCharArray(), alex.getPasswordHash()));
+        assertTrue(hasher.needsRehash(alex.getPasswordHash()));
+
+        // Existing account kept its original hash.
+        assertEquals(argonHash, repository.findByUuid(existingUuid).join().orElseThrow().getPasswordHash());
+    }
+
+    private static void insertRow(PreparedStatement stmt, String username, String uuid, String data) throws Exception {
+        stmt.setString(1, username);
+        stmt.setString(2, username.toLowerCase());
+        stmt.setString(3, uuid);
+        stmt.setString(4, data);
+        stmt.executeUpdate();
+    }
+}

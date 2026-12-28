@@ -4,10 +4,24 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class FabricCommandRegistrationTest {
+    @Test
+    void fabricPermissionsRespectsExplicitNodesAndFallsBackToVanillaLevel() {
+        assertTrue(FabricPermissions.evaluate(
+                node -> "authsecured.admin.status".equals(node) ? "TRUE" : "DEFAULT", () -> false, "status"));
+        assertFalse(FabricPermissions.evaluate(
+                node -> "authsecured.admin.unregister".equals(node) ? "FALSE" : "TRUE", () -> true, "unregister"));
+        assertTrue(FabricPermissions.evaluate(
+                node -> "authsecured.admin".equals(node) ? "TRUE" : "DEFAULT", () -> false, "doctor"));
+        assertFalse(FabricPermissions.evaluate(node -> "DEFAULT", () -> false, "reload"));
+        assertTrue(FabricPermissions.evaluate(node -> null, () -> true, "reload"));
+    }
+
     @Test
     void createsClipboardComponentForCurrentMinecraftApi() {
         assertNotNull(FabricClipboardText.create("Temporary password: ", "SafePassword23"));

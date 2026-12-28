@@ -235,6 +235,20 @@ public final class FabricCommandRegistration {
                     return 1;
                 })));
 
+        root.then(Commands.literal("import")
+                .requires(source -> permitted(mod, source, "import", 4))
+                .executes(context -> {
+                    send(context.getSource(), message(mod, "messages.admin-import-usage",
+                            "&e/authadmin import easyauth <sqlite-file>"));
+                    return 1;
+                })
+                .then(Commands.literal("easyauth")
+                        .then(Commands.argument("path", StringArgumentType.greedyString())
+                                .executes(context -> completeLines(mod, context.getSource(),
+                                        operations(mod).importEasyAuth(
+                                                StringArgumentType.getString(context, "path"),
+                                                actor(context.getSource())))))));
+
         dispatcher.register(root);
     }
 
@@ -311,7 +325,7 @@ public final class FabricCommandRegistration {
                                      String operation, int defaultLevel) {
         int level = mod.getContainer().getConfigManager().getInt(
                 "admin.fabric-permission-levels." + operation, defaultLevel, 0, 4);
-        return FabricPermissionChecker.hasPermission(source, level);
+        return FabricPermissions.hasPermission(source, operation, level);
     }
 
     /** Null for the console and RCON. */

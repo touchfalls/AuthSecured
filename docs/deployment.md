@@ -47,3 +47,36 @@ set `session.extend-while-online: true`. A server switch is a new connection to
 another backend, which then accepts the shared session; with the extension
 enabled that session stays valid however long the player has been online, and
 `session.timeout-seconds` counts from when they leave the network.
+
+## Fabric Behind Velocity (`FabricProxy-Lite`)
+
+1. Install **FabricProxy-Lite** on each Fabric backend and configure Velocity
+   with `player-info-forwarding-mode = "modern"` using the same forwarding
+   secret file on Velocity and every backend.
+2. Keep `online-mode=false` in each backend's `server.properties` and firewall
+   the backend port so only the Velocity host can connect directly.
+3. Match `hackOnlineMode` in `FabricProxy-Lite` to your Velocity `online-mode`
+   setting:
+   - **Offline-mode proxy (cracked / password auth):** keep
+     `auth.online-mode.trust-proxy-uuid: false` in AuthSecured `config.yml`,
+     otherwise every forwarded player could bypass password authentication.
+   - **Online-mode proxy (Mojang-verified players only):** you may enable
+     `auth.online-mode.trust-proxy-uuid: true` only when Velocity runs in
+     `online-mode = true` and direct backend access is blocked.
+4. For multi-backend Fabric networks, share one PostgreSQL database, one
+   `AUTHSECURED_IP_SECRET` environment variable, optional Redis (`redis.required: true`),
+   and `session.extend-while-online: true`.
+5. Run `/authadmin doctor` once at least two players are connected: the
+   **Player IP addresses** check fails if IP forwarding is misconfigured and
+   every player still appears under the proxy's local address.
+
+## Migrating from EasyAuth
+
+1. Back up both your EasyAuth SQLite file and your AuthSecured database.
+2. Start AuthSecured and run `/authadmin import easyauth <path-to-easyauth.db>`
+   (requires `authsecured.admin.import` or Fabric level 4 / console).
+3. Existing AuthSecured accounts are skipped and never overwritten. Imported
+   Argon2id, Argon2i, and BCrypt hashes work immediately; legacy Argon2i and
+   BCrypt hashes are automatically upgraded to AuthSecured's Argon2id settings
+   on each player's first successful login.
+

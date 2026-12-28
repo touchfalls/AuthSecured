@@ -130,7 +130,7 @@ admin:
     expires-seconds: 900       # Allowed range: 60..86400
 
   fabric-permission-levels:
-    # Fabric uses vanilla permission levels 0..4 for each operation.
+    # Fallback vanilla OP levels 0..4 when fabric-permissions-api (LuckPerms) is not installed.
     status: 2
     doctor: 3
     notifications: 3
@@ -140,6 +140,7 @@ admin:
     unlock: 3
     unregister: 4
     resetpassword: 4
+    import: 4
 
 restrictions:
   # Controls applied only until the player authenticates.
