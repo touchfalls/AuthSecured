@@ -84,7 +84,7 @@ messages:
   admin-import-complete: "&aImport EasyAuth terminé : &f{imported} importés&a, &e{existing} déjà existants&a, &7{invalid} ignorés."
   admin-import-next-counts: "&7- Vérifiez les compteurs ci-dessus : les entrées ignorées n'ont pas de mot de passe (comptes non inscrits/en ligne) ou utilisent un format de hachage non pris en charge."
   admin-import-next-cleanup: "&7- Retirez l'ancien EasyAuth et archivez ou supprimez easyauth.db : ne laissez pas deux systèmes d'authentification ni une copie supplémentaire des empreintes sur le serveur."
-  admin-import-next-2fa: "&7- Prévenez les joueurs utilisant la 2FA dans EasyAuth : les comptes, UUID (forced_uuid en priorité), mots de passe et dates sont importés, mais TOTP/passkeys doivent être reconfigurés via /2fa enable."
+  admin-import-next-identity: "&7- Les codes TOTP et les clés d’accès ne sont pas transférés. Demandez aux joueurs de reconfigurer la 2FA. Vérifiez les UUID avant de supprimer EasyAuth."
   admin-import-next-doctor: "&7- Exécutez /authadmin doctor pour vérifier votre configuration (surtout derrière Velocity)."
   admin-import-failed: "&cÉchec de l’import EasyAuth. Vérifiez le chemin du fichier et le journal du serveur."
   admin-state-enabled: "activé"

@@ -80,13 +80,14 @@ class EasyAuthImporterTest {
                         "{\"password\":\"" + bcryptHash + "\"}");
                 // Blank password (unregistered / online-mode placeholder) -> skippedInvalid
                 insertRow(insert, "NoPass", UUID.randomUUID().toString(), "{\"password\":\"\"}");
+                insertRow(insert, "BadPrefix", null, "{\"password\":\"prefix" + argonHash + "\"}");
                 // Unsupported hash -> skippedInvalid
                 insertRow(insert, "BadHash", UUID.randomUUID().toString(), "{\"password\":\"plain-text\"}");
             }
         }
 
         EasyAuthImporter.Result result = EasyAuthImporter.importFromSqlite(easyAuthDb, repository).join();
-        assertEquals(new EasyAuthImporter.Result(2, 1, 2), result);
+        assertEquals(new EasyAuthImporter.Result(2, 1, 3), result);
 
         Account steve = repository.findByUuid(steveUuid).join().orElseThrow();
         assertTrue(hasher.verify("StevePass42".toCharArray(), steve.getPasswordHash()));

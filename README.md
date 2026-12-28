@@ -20,7 +20,7 @@ The complete target list and Fabric API mapping are documented in
 
 - Argon2id password hashing through Bouncy Castle, plus transparent verification
   and automatic Argon2id upgrade for migrated Argon2i and BCrypt hashes.
-- EasyAuth SQLite migration via `/authadmin import easyauth <sqlite-file>`.
+- [EasyAuth SQLite migration](docs/deployment.md#migrating-from-easyauth) via `/authadmin import easyauth <sqlite-file>`.
 - SQLite by default, with PostgreSQL support and HikariCP connection pooling.
 - Account and IP rate limiting through Redis or an in-memory fallback.
 - Optional reconnect sessions with persistent/non-persistent storage and IP
@@ -64,6 +64,12 @@ Build every supported Fabric target:
 
 GitHub Actions runs the same tests and builds for every push and pull request,
 and builds every Fabric target listed in `build_fabric_matrix.sh` in parallel.
+Every target tests command registration. If the repository owner has accepted the
+[Minecraft EULA](https://aka.ms/MinecraftEULA), setting the Actions variable
+`MINECRAFT_EULA=true` also starts the universal JAR on the newest supported
+Fabric server in both workflows. The check waits for startup and verifies a
+console command on localhost. To run it locally after building, use
+`MINECRAFT_EULA=true bash scripts/smoke_fabric.sh` after accepting the EULA.
 Pushing a `v<version>` tag runs the Release workflow, which builds all of them and
 publishes the GitHub and Modrinth releases.
 

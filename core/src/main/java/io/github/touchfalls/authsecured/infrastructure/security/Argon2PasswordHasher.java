@@ -93,7 +93,7 @@ public final class Argon2PasswordHasher implements PasswordHasher {
         if (encodedHash.length() > 512) return malformed(logger, "excessive length");
         try {
             String[] parts = encodedHash.split("\\$", -1);
-            int type = switch (parts.length == 6 ? parts[1] : "") {
+            int type = switch (parts.length == 6 && parts[0].isEmpty() ? parts[1] : "") {
                 case "argon2id" -> Argon2Parameters.ARGON2_id;
                 case "argon2i" -> Argon2Parameters.ARGON2_i;
                 default -> -1;

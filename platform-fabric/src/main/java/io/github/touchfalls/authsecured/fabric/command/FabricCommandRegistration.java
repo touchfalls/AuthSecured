@@ -7,6 +7,10 @@ import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecur
 import io.github.touchfalls.authsecured.ports.UnifiedCommandExecutor;
 import io.github.touchfalls.authsecured.util.SecretRedactor;
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.suggestion.SuggestionProvider;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import com.mojang.brigadier.arguments.ArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
@@ -14,14 +18,19 @@ import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 
+import java.lang.invoke.MethodHandleProxies;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.Arrays;
 import java.util.List;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Predicate;
 
 public final class FabricCommandRegistration {
 
@@ -29,10 +38,46 @@ public final class FabricCommandRegistration {
     }
 
     public static void register(AuthSecuredFabricMod mod) {
-        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
-            registerPlayerCommands(dispatcher, mod);
-            registerAdminCommands(dispatcher, mod);
-        });
+        CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) ->
+                registerCommands(dispatcher, mod));
+    }
+
+    static void registerCommands(CommandDispatcher<CommandSourceStack> dispatcher, AuthSecuredFabricMod mod) {
+        registerPlayerCommands(dispatcher, mod);
+        registerAdminCommands(dispatcher, mod);
+    }
+
+    // 26.4 requires serializable Minecraft wrappers. The universal JAR also runs on 26.1 without them.
+    private static ArgumentType<String> greedyString() {
+        return stringArgument("greedyString", StringArgumentType.greedyString());
+    }
+
+    private static ArgumentType<String> word() {
+        return stringArgument("word", StringArgumentType.word());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ArgumentType<String> stringArgument(String method, ArgumentType<String> legacy) {
+        try {
+            return (ArgumentType<String>) Class.forName("net.minecraft.commands.arguments.StringArgument")
+                    .getMethod(method).invoke(null);
+        } catch (ClassNotFoundException legacyVersion) {
+            return legacy;
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Cannot create Minecraft string argument", error);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ArgumentType<Integer> positiveInteger(int max) {
+        try {
+            return (ArgumentType<Integer>) Class.forName("net.minecraft.commands.arguments.IntegerArgument")
+                    .getMethod("integer", int.class, int.class).invoke(null, 1, max);
+        } catch (ClassNotFoundException legacyVersion) {
+            return IntegerArgumentType.integer(1, max);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Cannot create Minecraft integer argument", error);
+        }
     }
 
     private static void registerPlayerCommands(CommandDispatcher<CommandSourceStack> dispatcher,
@@ -43,7 +88,7 @@ public final class FabricCommandRegistration {
         // args[0]/args[1] parsing (first token, next token, anything further silently ignored)
         // so a password typed the same way behaves the same way on both platforms.
         dispatcher.register(Commands.literal("register")
-                .then(Commands.argument("passwords", StringArgumentType.greedyString())
+                .then(Commands.argument("passwords", greedyString())
                         .executes(context -> {
                             ServerPlayer player = context.getSource().getPlayerOrException();
                             if (!ready(mod, player)) return 0;
@@ -61,7 +106,7 @@ public final class FabricCommandRegistration {
         dispatcher.register(Commands.literal("reg").redirect(dispatcher.getRoot().getChild("register")));
 
         dispatcher.register(Commands.literal("login")
-                .then(Commands.argument("password", StringArgumentType.greedyString()).executes(context -> {
+                .then(Commands.argument("password", greedyString()).executes(context -> {
                     ServerPlayer player = context.getSource().getPlayerOrException();
                     if (!ready(mod, player)) return 0;
                     executor(mod).executeLogin(player.getUUID(), player.getName().getString(),
@@ -72,7 +117,7 @@ public final class FabricCommandRegistration {
         dispatcher.register(Commands.literal("l").redirect(dispatcher.getRoot().getChild("login")));
 
         dispatcher.register(Commands.literal("changepassword")
-                .then(Commands.argument("passwords", StringArgumentType.greedyString())
+                .then(Commands.argument("passwords", greedyString())
                         .executes(context -> {
                             ServerPlayer player = context.getSource().getPlayerOrException();
                             if (!ready(mod, player)) return 0;
@@ -116,7 +161,7 @@ public final class FabricCommandRegistration {
                 })));
         dispatcher.register(Commands.literal("2fa")
                 .executes(context -> twoFactor(mod, context.getSource().getPlayerOrException(), ""))
-                .then(Commands.argument("arguments", StringArgumentType.greedyString()).executes(context ->
+                .then(Commands.argument("arguments", greedyString()).executes(context ->
                         twoFactor(mod, context.getSource().getPlayerOrException(),
                                 StringArgumentType.getString(context, "arguments")))));
         Set<String> registeredPasswordNames = new HashSet<>();
@@ -142,16 +187,16 @@ public final class FabricCommandRegistration {
     private static void registerAdminCommands(CommandDispatcher<CommandSourceStack> dispatcher,
                                               AuthSecuredFabricMod mod) {
         LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal("authadmin")
-                .requires(source -> mod.isInitialized());
+                .requires(FabricPermissions.requirement(source -> mod.isInitialized()));
 
         root.then(Commands.literal("status")
-                .requires(source -> permitted(mod, source, "status", 2))
+                .requires(permitted(mod, "status", 2))
                 .executes(context -> completeLines(mod, context.getSource(), operations(mod).status())));
         root.then(Commands.literal("doctor")
-                .requires(source -> permitted(mod, source, "doctor", 3))
+                .requires(permitted(mod, "doctor", 3))
                 .executes(context -> completeLines(mod, context.getSource(), operations(mod).doctor())));
         root.then(Commands.literal("notifications")
-                .requires(source -> permitted(mod, source, "notifications", 3))
+                .requires(permitted(mod, "notifications", 3))
                 .executes(context -> {
                     send(context.getSource(), message(mod, "messages.admin-notifications-usage",
                             "&e/authadmin notifications test [discord|telegram]"));
@@ -165,7 +210,7 @@ public final class FabricCommandRegistration {
                         .then(Commands.literal("telegram").executes(context -> completeLines(mod, context.getSource(),
                                 operations(mod).testNotifications(List.of(Channel.TELEGRAM)))))));
         root.then(Commands.literal("reload")
-                .requires(source -> permitted(mod, source, "reload", 3))
+                .requires(permitted(mod, "reload", 3))
                 .executes(context -> {
                     boolean reloaded = operations(mod).reload(actor(context.getSource()));
                     send(context.getSource(), message(mod,
@@ -176,7 +221,7 @@ public final class FabricCommandRegistration {
                 }));
 
         root.then(Commands.literal("session")
-                .requires(source -> permitted(mod, source, "session", 3))
+                .requires(permitted(mod, "session", 3))
                 .then(Commands.literal("gettimeout").executes(context -> {
                     send(context.getSource(), message(mod, "messages.admin-session-current",
                             "&aCurrent session timeout: &e{seconds} seconds.", Map.of(
@@ -184,7 +229,7 @@ public final class FabricCommandRegistration {
                     return 1;
                 }))
                 .then(Commands.literal("settimeout")
-                        .then(Commands.argument("seconds", IntegerArgumentType.integer(1, 2_592_000))
+                        .then(Commands.argument("seconds", positiveInteger(2_592_000))
                                 .executes(context -> {
                                     int seconds = IntegerArgumentType.getInteger(context, "seconds");
                                     operations(mod).setSessionTimeoutSeconds(seconds, actor(context.getSource()));
@@ -196,16 +241,16 @@ public final class FabricCommandRegistration {
                                 }))));
 
         root.then(Commands.literal("audit")
-                .requires(source -> permitted(mod, source, "audit", 3))
+                .requires(permitted(mod, "audit", 3))
                 .executes(context -> completeLines(mod, context.getSource(), operations(mod).audit(10, null)))
-                .then(Commands.argument("limit", IntegerArgumentType.integer(1, 100))
+                .then(Commands.argument("limit", positiveInteger(100))
                         .executes(context -> completeLines(mod, context.getSource(), operations(mod).audit(
                                 IntegerArgumentType.getInteger(context, "limit"), null))))
                 .then(Commands.literal("player")
                         .then(playerArgument("player")
                                 .executes(context -> completeLines(mod, context.getSource(), operations(mod).audit(
                                         10, StringArgumentType.getString(context, "player"))))
-                                .then(Commands.argument("limit", IntegerArgumentType.integer(1, 100))
+                                .then(Commands.argument("limit", positiveInteger(100))
                                         .executes(context -> completeLines(mod, context.getSource(), operations(mod).audit(
                                                 IntegerArgumentType.getInteger(context, "limit"),
                                                 StringArgumentType.getString(context, "player"))))))));
@@ -218,7 +263,7 @@ public final class FabricCommandRegistration {
                 "messages.admin-account-unregistered", "&aAccount unregistered."));
 
         root.then(Commands.literal("resetpassword")
-                .requires(source -> permitted(mod, source, "resetpassword", 4))
+                .requires(permitted(mod, "resetpassword", 4))
                 .then(playerArgument("player").executes(context -> {
                     if (!context.getSource().isPlayer()) {
                         // The console and RCON responses are written to the server log;
@@ -236,14 +281,14 @@ public final class FabricCommandRegistration {
                 })));
 
         root.then(Commands.literal("import")
-                .requires(source -> permitted(mod, source, "import", 4))
+                .requires(permitted(mod, "import", 4))
                 .executes(context -> {
                     send(context.getSource(), message(mod, "messages.admin-import-usage",
                             "&e/authadmin import easyauth <sqlite-file>"));
                     return 1;
                 })
                 .then(Commands.literal("easyauth")
-                        .then(Commands.argument("path", StringArgumentType.greedyString())
+                        .then(Commands.argument("path", greedyString())
                                 .executes(context -> completeLines(mod, context.getSource(),
                                         operations(mod).importEasyAuth(
                                                 StringArgumentType.getString(context, "path"),
@@ -257,7 +302,7 @@ public final class FabricCommandRegistration {
             java.util.function.BiFunction<String, java.util.UUID, CompletableFuture<Boolean>> operation,
             String successKey, String successFallback) {
         return Commands.literal(name)
-                .requires(source -> permitted(mod, source, name, defaultLevel))
+                .requires(permitted(mod, name, defaultLevel))
                 .then(playerArgument("player").executes(context -> {
                     operation.apply(StringArgumentType.getString(context, "player"), actor(context.getSource()))
                             .whenComplete((success, error) -> context.getSource().getServer().execute(() ->
@@ -271,14 +316,34 @@ public final class FabricCommandRegistration {
 
     private static com.mojang.brigadier.builder.RequiredArgumentBuilder<CommandSourceStack, String>
     playerArgument(String name) {
-        return Commands.argument(name, StringArgumentType.word()).suggests((context, builder) -> {
-            for (String playerName : context.getSource().getServer().getPlayerNames()) {
-                if (playerName.toLowerCase(java.util.Locale.ROOT).startsWith(builder.getRemainingLowerCase())) {
-                    builder.suggest(playerName);
-                }
+        return Commands.argument(name, word()).suggests(playerSuggestions());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static SuggestionProvider<CommandSourceStack> playerSuggestions() {
+        try {
+            Class<?> type = Class.forName("net.minecraft.commands.suggestions.ServerOnlyCustomSuggestion");
+            var suggest = MethodHandles.lookup().findStatic(FabricCommandRegistration.class, "suggestPlayers",
+                    MethodType.methodType(CompletableFuture.class, MinecraftServer.class, SuggestionsBuilder.class));
+            // ServerOnlyCustomSuggestion.generate also receives a command context between server and builder.
+            var provider = MethodHandleProxies.asInterfaceInstance(type,
+                    MethodHandles.dropArguments(suggest, 1, Object.class));
+            return (SuggestionProvider<CommandSourceStack>) Class.forName("net.minecraft.commands.suggestions.SuggestionProviders")
+                    .getMethod("serverOnly", type).invoke(null, provider);
+        } catch (ClassNotFoundException legacyVersion) {
+            return (context, builder) -> suggestPlayers(context.getSource().getServer(), builder);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Cannot create Minecraft player suggestions", error);
+        }
+    }
+
+    private static CompletableFuture<Suggestions> suggestPlayers(MinecraftServer server, SuggestionsBuilder builder) {
+        for (String playerName : server.getPlayerNames()) {
+            if (playerName.toLowerCase(java.util.Locale.ROOT).startsWith(builder.getRemainingLowerCase())) {
+                builder.suggest(playerName);
             }
-            return builder.buildFuture();
-        });
+        }
+        return builder.buildFuture();
     }
 
     private static int completeLines(AuthSecuredFabricMod mod, CommandSourceStack source,
@@ -321,11 +386,13 @@ public final class FabricCommandRegistration {
         }
     }
 
-    private static boolean permitted(AuthSecuredFabricMod mod, CommandSourceStack source,
-                                     String operation, int defaultLevel) {
-        int level = mod.getContainer().getConfigManager().getInt(
-                "admin.fabric-permission-levels." + operation, defaultLevel, 0, 4);
-        return FabricPermissions.hasPermission(source, operation, level);
+    private static Predicate<CommandSourceStack> permitted(AuthSecuredFabricMod mod, String operation, int defaultLevel) {
+        return FabricPermissions.requirement(source -> {
+            if (!mod.isInitialized()) return false;
+            int level = mod.getContainer().getConfigManager().getInt(
+                    "admin.fabric-permission-levels." + operation, defaultLevel, 0, 4);
+            return FabricPermissions.hasPermission(source, operation, level);
+        });
     }
 
     /** Null for the console and RCON. */

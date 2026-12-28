@@ -73,10 +73,17 @@ enabled that session stays valid however long the player has been online, and
 ## Migrating from EasyAuth
 
 1. Back up both your EasyAuth SQLite file and your AuthSecured database.
-2. Start AuthSecured and run `/authadmin import easyauth <path-to-easyauth.db>`
+2. Check that the destination server assigns the same UUIDs as EasyAuth. Keep
+   online mode and proxy forwarding consistent. AuthSecured uses the first valid
+   UUID from `forced_uuid`, the SQLite `uuid` column, then the JSON `uuid` field.
+   If none is valid, it derives an offline UUID from the case-sensitive username.
+   A matching name alone cannot authorize a different UUID. If UUIDs differ,
+   correct the forwarding or identity configuration before importing.
+3. Start AuthSecured and run `/authadmin import easyauth <path-to-easyauth.db>`
    (requires `authsecured.admin.import` or Fabric level 4 / console).
-3. Existing AuthSecured accounts are skipped and never overwritten. Imported
+4. Existing AuthSecured accounts are skipped and never overwritten. Imported
    Argon2id, Argon2i, and BCrypt hashes work immediately; legacy Argon2i and
    BCrypt hashes are automatically upgraded to AuthSecured's Argon2id settings
    on each player's first successful login.
-
+5. Verify a login with a migrated account before retiring EasyAuth. TOTP and
+   passkeys are not imported. Ask players to set up TOTP with `/2fa enable`.

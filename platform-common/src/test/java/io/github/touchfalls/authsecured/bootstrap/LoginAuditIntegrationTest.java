@@ -77,17 +77,23 @@ class LoginAuditIntegrationTest {
             String hash = new io.github.touchfalls.authsecured.infrastructure.security.Argon2PasswordHasher(
                     8192, 1, 1, 32, 16).hash("SafeExample42".toCharArray());
             UUID uuid = UUID.randomUUID();
+            UUID original = UUID.randomUUID();
             try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + easyAuthDb);
                  var statement = connection.createStatement()) {
                 statement.execute("CREATE TABLE easyauth (username TEXT UNIQUE NOT NULL, uuid TEXT NULL, data TEXT NOT NULL)");
-                statement.execute("INSERT INTO easyauth (username, uuid, data) VALUES ('Migrated', '" + uuid
-                        + "', '{\"password\":\"" + hash + "\"}')");
+                statement.execute("INSERT INTO easyauth (username, uuid, data) VALUES ('Migrated', '" + original
+                        + "', '{\"forced_uuid\":\"" + uuid + "\",\"password\":\"" + hash + "\"}')");
             }
             var lines = new AdminOperations(container).importEasyAuth(easyAuthDb.toString(), null).join();
             assertEquals(5, lines.size(), lines.toString());
             assertTrue(lines.getFirst().contains("1 imported"), lines.toString());
-            assertTrue(lines.stream().anyMatch(line -> line.contains("/2fa enable")), lines.toString());
+            assertTrue(lines.stream().anyMatch(line -> line.contains("2FA") && line.contains("UUID")), lines.toString());
             assertTrue(lines.stream().anyMatch(line -> line.contains("/authadmin doctor")), lines.toString());
+            assertFalse(lines.stream().anyMatch(line -> line.contains("/2fa ")));
+            assertEquals(INVALID_PASSWORD, container.getAuthService()
+                    .login(original, "Migrated", "SafeExample42".toCharArray(), new byte[]{2}).join());
+            assertEquals(ALREADY_REGISTERED, container.getAuthService()
+                    .register(original, "Migrated", "SafeExample42".toCharArray(), new byte[]{2}).join());
             assertEquals(SUCCESS, container.getAuthService()
                     .login(uuid, "Migrated", "SafeExample42".toCharArray(), new byte[]{1}).join());
         }
