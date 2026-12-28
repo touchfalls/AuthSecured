@@ -84,7 +84,10 @@ class LoginAuditIntegrationTest {
                         + "', '{\"password\":\"" + hash + "\"}')");
             }
             var lines = new AdminOperations(container).importEasyAuth(easyAuthDb.toString(), null).join();
+            assertEquals(5, lines.size(), lines.toString());
             assertTrue(lines.getFirst().contains("1 imported"), lines.toString());
+            assertTrue(lines.stream().anyMatch(line -> line.contains("/2fa enable")), lines.toString());
+            assertTrue(lines.stream().anyMatch(line -> line.contains("/authadmin doctor")), lines.toString());
             assertEquals(SUCCESS, container.getAuthService()
                     .login(uuid, "Migrated", "SafeExample42".toCharArray(), new byte[]{1}).join());
         }

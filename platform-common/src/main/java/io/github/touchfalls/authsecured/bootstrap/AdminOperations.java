@@ -197,11 +197,20 @@ public final class AdminOperations {
         return EasyAuthImporter.importFromSqlite(source, container.getAccountRepository())
                 .thenApply(result -> {
                     auditAdmin(actor, "import_easyauth", Integer.toString(result.imported()));
-                    return List.of(message("messages.admin-import-complete",
-                            "&aEasyAuth import finished: &f{imported} imported&a, &e{existing} already existed&a, &7{invalid} skipped.",
-                            Map.of("imported", Integer.toString(result.imported()),
-                                    "existing", Integer.toString(result.skippedExisting()),
-                                    "invalid", Integer.toString(result.skippedInvalid()))));
+                    return List.of(
+                            message("messages.admin-import-complete",
+                                    "&aEasyAuth import finished: &f{imported} imported&a, &e{existing} already existed&a, &7{invalid} skipped.",
+                                    Map.of("imported", Integer.toString(result.imported()),
+                                            "existing", Integer.toString(result.skippedExisting()),
+                                            "invalid", Integer.toString(result.skippedInvalid()))),
+                            message("messages.admin-import-next-counts",
+                                    "&7- Check the counts above: skipped rows have no password (unregistered/online placeholders) or an unsupported hash format."),
+                            message("messages.admin-import-next-cleanup",
+                                    "&7- Remove the old EasyAuth mod/plugin and archive or delete easyauth.db so only one auth system and hash copy remains on the server."),
+                            message("messages.admin-import-next-2fa",
+                                    "&7- Warn players who used 2FA in EasyAuth: accounts, UUIDs (forced_uuid first), passwords, and dates are imported, but TOTP/passkeys must be re-enabled with /2fa enable."),
+                            message("messages.admin-import-next-doctor",
+                                    "&7- Run /authadmin doctor to verify your configuration (especially behind Velocity)."));
                 })
                 .exceptionally(error -> {
                     container.getPlatform().getLogger().warning("EasyAuth import failed ("
