@@ -1,5 +1,7 @@
 package io.github.touchfalls.authsecured.bootstrap;
 
+import io.github.touchfalls.authsecured.infrastructure.security.IpHashService;
+import io.github.touchfalls.authsecured.infrastructure.security.TotpService;
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -45,6 +47,23 @@ class IpSecretStoreTest {
         assertEquals("environment-private-secret", fromEnv.value());
         assertTrue(fromEnv.fromEnvironment());
         assertEquals("replacement-private-secret", Files.readString(file).trim());
+    }
+
+    @Test
+    void savedTwoFactorSetupRequiresTheSameSecretAfterRestart() {
+        String generated = IpSecretStore.loadOrCreate(dataDirectory.toFile(), "", logger).value();
+        var original = authenticator(generated);
+        byte[] secret = original.newSecret();
+        byte[] encrypted = original.encrypt(secret);
+        String restored = IpSecretStore.loadOrCreate(dataDirectory.toFile(), null, logger).value();
+        assertArrayEquals(secret, authenticator(restored).decrypt(encrypted));
+        String changed = IpSecretStore.loadOrCreate(dataDirectory.toFile(), "different-secret", logger).value();
+        assertThrows(IllegalStateException.class, () -> authenticator(changed).decrypt(encrypted));
+    }
+
+    private static TotpService authenticator(String secret) {
+        var keys = new IpHashService(secret);
+        return new TotpService(keys.deriveKey("totp-encryption"), keys.deriveKey("totp-backup"));
     }
 
     @Test

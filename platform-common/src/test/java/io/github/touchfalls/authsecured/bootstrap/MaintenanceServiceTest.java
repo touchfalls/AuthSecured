@@ -3,6 +3,7 @@ package io.github.touchfalls.authsecured.bootstrap;
 import io.github.touchfalls.authsecured.application.SecurityService;
 import io.github.touchfalls.authsecured.application.SessionService;
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
+import io.github.touchfalls.authsecured.ports.SessionRepository;
 import org.junit.jupiter.api.Test;
 
 import java.util.Set;
@@ -73,6 +74,39 @@ class MaintenanceServiceTest {
         service.refreshSessionsIfDue(11_000L).join();
         verify(sessions, times(2)).extendActiveSessions(any());
         service.close();
+    }
+
+    @Test
+    void shorteningTimeoutBringsTheNextRefreshForward() {
+        SessionRepository repository = mock(SessionRepository.class);
+        when(repository.extendActive(any(), any())).thenReturn(CompletableFuture.completedFuture(null));
+        SessionService sessions = new SessionService(repository, true, true, 1_800, true);
+        sessions.setExtendWhileOnline(true);
+        try (var service = new MaintenanceService(sessions, mock(SecurityService.class),
+                mock(PlatformLogger.class), 60, 30, () -> Set.of(UUID.randomUUID()))) {
+            service.refreshSessionsIfDue(1_000L).join();
+            sessions.setTimeoutSeconds(4);
+            service.refreshSessionsIfDue(3_000L).join();
+            verify(repository, times(2)).extendActive(any(), any());
+        }
+    }
+
+    @Test
+    void oneSecondSessionRefreshesAfterHalfASecond() {
+        SessionService sessions = mock(SessionService.class);
+        when(sessions.isEnabled()).thenReturn(true);
+        when(sessions.isExtendWhileOnline()).thenReturn(true);
+        when(sessions.getTimeoutSeconds()).thenReturn(1L);
+        when(sessions.extendActiveSessions(any())).thenReturn(CompletableFuture.completedFuture(null));
+        try (var service = new MaintenanceService(sessions, mock(SecurityService.class),
+                mock(PlatformLogger.class), 60, 30, () -> Set.of(UUID.randomUUID()))) {
+            service.refreshSessionsIfDue(1_000L).join();
+            assertTrue(MaintenanceService.POLL_INTERVAL_TICKS * 50L <= 500, "poll at least every 500 ms at 20 TPS");
+            service.refreshSessionsIfDue(1_499L).join();
+            verify(sessions).extendActiveSessions(any());
+            service.refreshSessionsIfDue(1_500L).join();
+            verify(sessions, times(2)).extendActiveSessions(any());
+        }
     }
 
     @Test

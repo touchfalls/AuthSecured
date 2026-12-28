@@ -1,4 +1,4 @@
-# AuthSecured 1.3.0
+# AuthSecured 1.3.2
 
 AuthSecured is one authentication codebase delivered as either a server plugin
 or a Fabric server mod. It supports Minecraft 1.21 through the current stable
@@ -6,7 +6,7 @@ release, 26.3.
 
 ## Platforms
 
-- Paper, Purpur, Folia, Spigot, and Leaf: install `authsecured-paper-1.3.0.jar`
+- Paper, Purpur, Folia, Spigot, and Leaf: install `authsecured-paper-1.3.2.jar`
   in `plugins/`.
 - Fabric: install the JAR whose `+mc...` suffix exactly matches the Minecraft
   version in `mods/`, together with the matching Fabric API release.
@@ -34,7 +34,7 @@ The complete target list and Fabric API mapping are documented in
 - Runtime status, diagnostics, granular admin permissions, and audit viewing.
 - Secure temporary password reset that forces the player to choose a permanent
   password before authentication completes.
-- Optional privacy-safe failed-login alerts through Discord webhooks or a
+- Optional privacy-safe failed-login and new-address alerts through Discord webhooks or a
   Telegram bot, with per-player cooldown.
 - Shared domain and application services across Paper and Fabric, with only the
   server API adapters kept platform-specific.
@@ -50,8 +50,8 @@ select Java 21 for Minecraft 1.21.x and Java 25-compatible bytecode for 26.x.
 
 This runs every unit/integration test and builds:
 
-- `build/libs/authsecured-paper-1.3.0.jar`
-- `build/libs/authsecured-fabric-1.3.0+mc26.3.jar`
+- `build/libs/authsecured-paper-1.3.2.jar`
+- `build/libs/authsecured-fabric-1.3.2+mc26.3.jar`
 
 Build every supported Fabric target:
 
@@ -77,10 +77,14 @@ Build one Fabric target:
    (Fabric server). Fabric also requires Fabric API for the exact game version.
 3. Start once to generate `config/authsecured/` on Fabric or
    `plugins/AuthSecured/` on Paper.
-4. Set `AUTHSECURED_IP_SECRET` to a long random secret and restart. Authentication
-   stays blocked until this secret is set. Changing it later invalidates
-   IP-bound sessions and rate-limit identities. Set database and Redis
-   environment variables when those integrations are enabled.
+4. Without `AUTHSECURED_IP_SECRET`, AuthSecured generates `ip-secret.key` in its
+   data directory and uses it on subsequent starts. Back up this file. For a
+   network sharing a database or Redis, set the same long random
+   `AUTHSECURED_IP_SECRET` on every server before players join. It overrides the file.
+   Changing the secret invalidates IP-bound sessions and rate-limit identities
+   and prevents decryption of existing 2FA secrets. Restore the original secret
+   or use `/authadmin resetpassword` for affected accounts to reset their 2FA.
+   Set database and Redis environment variables when those integrations are enabled.
 5. Review online-mode bypass and all pre-authentication restrictions before
    exposing the server publicly.
 
@@ -124,9 +128,11 @@ Paper permission plugins may grant one operation or the parent
 `authsecured.admin` permission. Fabric permission levels are configurable per
 operation in `admin.fabric-permission-levels`.
 
-Failed-login alerts are disabled by default. Enable the global switch and the
-desired `notifications.discord.enabled` or `notifications.telegram.enabled`
-channel. Credentials can be entered directly in `config.yml`, or more safely
+Both alert types are off by default. Enable `notifications.login-failures.enabled`
+for failed attempts or `notifications.new-address.enabled` for successful logins and saved
+sessions from a changed address. Enable at least one channel with `notifications.discord.enabled`
+or `notifications.telegram.enabled`. Alerts never include passwords or IP addresses. Each alert
+type has a separate cooldown per player using `notifications.login-failures.cooldown-seconds`. Credentials can be entered directly in `config.yml`, or more safely
 through `AUTHSECURED_DISCORD_WEBHOOK`, `AUTHSECURED_TELEGRAM_BOT_TOKEN`, and
 `AUTHSECURED_TELEGRAM_CHAT_ID`. Restart after changing notification endpoints.
 Run `/authadmin doctor` to see the active configuration for each channel. Run
@@ -140,6 +146,12 @@ For proxy networks using shared Redis limits, set `redis.required: true` so
 authentication fails closed if Redis becomes unavailable.
 
 ## Configuration and deployment
+
+Back up the database before upgrading to 1.3.2. The plugin migrates SQLite and PostgreSQL to
+schema V6. The database executor queues up to 64 pending tasks per worker and rejects new work
+during overload. Before recording the next password or authenticator failure, the stored account
+counter drops by one per full quiet window (`security.rate-limit.login.per-account.window-seconds`,
+600 seconds by default). Timed locks keep their configured duration.
 
 The generated configuration contains database, Redis, password policy, session,
 online-mode bypass, localization, and restriction settings. See

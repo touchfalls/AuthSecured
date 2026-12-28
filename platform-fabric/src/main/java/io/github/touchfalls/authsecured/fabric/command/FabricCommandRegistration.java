@@ -167,7 +167,7 @@ public final class FabricCommandRegistration {
         root.then(Commands.literal("reload")
                 .requires(source -> permitted(mod, source, "reload", 3))
                 .executes(context -> {
-                    boolean reloaded = mod.getContainer().reloadConfig();
+                    boolean reloaded = operations(mod).reload(actor(context.getSource()));
                     send(context.getSource(), message(mod,
                             reloaded ? "messages.admin-reloaded" : "messages.admin-reload-failed",
                             reloaded ? "&aConfiguration and localization reloaded."
@@ -187,7 +187,7 @@ public final class FabricCommandRegistration {
                         .then(Commands.argument("seconds", IntegerArgumentType.integer(1, 2_592_000))
                                 .executes(context -> {
                                     int seconds = IntegerArgumentType.getInteger(context, "seconds");
-                                    operations(mod).setSessionTimeoutSeconds(seconds);
+                                    operations(mod).setSessionTimeoutSeconds(seconds, actor(context.getSource()));
                                     send(context.getSource(), message(mod, "messages.admin-session-changed",
                                             "&aSession timeout changed immediately to &e{seconds} seconds&a. "
                                                     + "Update config.yml to keep it after restart.",
@@ -297,6 +297,10 @@ public final class FabricCommandRegistration {
             send(source, message(mod, "messages.admin-temporary-password-expires",
                     "&7Expires at: {expires}. The player must use /changepassword <temporary> <new>.",
                     Map.of("expires", reset.getExpiresAt().toString())));
+            if (source.isPlayer()) {
+                send(source, message(mod, "messages.admin-temporary-password-warning",
+                        "&cThe password stays in your chat history. Clear it with F3 + D, especially when streaming or recording."));
+            }
         } finally {
             Arrays.fill(password, '\0');
             reset.destroy();

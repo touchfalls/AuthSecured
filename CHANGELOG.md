@@ -2,11 +2,39 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.3.2] - Unreleased
 
 ### Added
-- `/authadmin notifications test [discord|telegram]` sends a test message to one or both
-  configured channels and reports delivery for each. Available on Paper, Purpur and Fabric.
+
+- New-address notices on session restore. Optional Discord and Telegram alerts cover both
+  successful logins and session restores without exposing the address.
+- `/authadmin notifications test [discord|telegram]` checks delivery. Doctor reports each
+  channel's configuration and the number of failed audit writes since startup.
+- Audit records for reloads, session timeout changes, and saved sessions ended by logout.
+
+### Changed
+
+- The database executor caps pending work at 64 tasks per worker and rejects new work if full.
+- Failed passwords and authenticator codes share an atomic account counter. Each full quiet
+  `security.rate-limit.login.per-account.window-seconds` reduces the counter by one before
+  the next failure. Existing lock durations still apply.
+- SQLite and PostgreSQL migrate to schema V6. Back up the database before upgrading.
+
+### Fixed
+
+- Preserve valid configuration files in YAML formats that cannot be extended by appending text.
+- Preserve ampersands in authenticator setup links when applying Minecraft color codes.
+- Keep short sessions alive when extension is enabled and recalculate maintenance after timeout changes.
+- Return the player's UUID when looking up a session by ID.
+- Use diagnostic results to compute Doctor's summary even with custom language colors.
+- Confirm delivery via Discord and inspect the Telegram Bot API response before reporting success.
+- Clarify when the IP and TOTP secret is generated locally and when operators must share it.
+
+## [1.3.1] - 2026-11-27
+
+### Added
+- The audit log records `ACCOUNT_LOCKED` when a failed password or authenticator check locks
+  an account, and `SESSION_REVOKED` when a player revokes their saved sessions.
 
 ### Security
 - Only one authenticator code per player is checked at a time, as for passwords, so codes sent in
@@ -26,10 +54,12 @@ All notable changes to this project will be documented in this file.
 - A warning is logged when the Redis connection is unencrypted and leaves the machine.
 - Fabric: a logged-in player is no longer kicked by a connection under the same name from
   another address on an offline-mode server; the new connection is refused, as on Paper.
+- Paper: any console line with a password command and an argument is dropped, not only Paper's
+  own command line, so command-spy and chat-logging plugins no longer leak passwords. A chat line
+  such as "type /login to continue" is dropped too, as it cannot be told apart from a password.
+- After `/authadmin resetpassword`, a player who ran it is reminded to clear the chat with F3 + D.
 
 ### Fixed
-- Discord webhooks now wait for confirmation, and Telegram alerts check the Bot API response
-  before reporting successful delivery.
 - Paper: on an online-mode server the owner can again take over their own connection from
   another address; the duplicate-login guard only applies in offline mode.
 - A saved session is found by the player's address among all of their sessions, so logging in
@@ -43,8 +73,6 @@ All notable changes to this project will be documented in this file.
   setups.
 
 ### Changed
-- `/authadmin doctor` reports active Discord and Telegram settings separately and flags
-  missing or invalid configuration per channel.
 - CI runs the repositories and the Flyway migrations against PostgreSQL.
 - Every Fabric build now applies the mixins to the real game classes in a test, so a handler that
   a Minecraft version renamed fails the build instead of the server.

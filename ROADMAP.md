@@ -1,10 +1,16 @@
 # Roadmap
 
 Status of the hardening work that followed the 1.2.7 review (branch `security/hardening-after-1.2.7`).
-Everything marked done has automated tests; none of it has been exercised on a live server yet. The
-server checklist is in [docs/MANUAL_TESTING.md](docs/MANUAL_TESTING.md).
+The server checklist is in [docs/MANUAL_TESTING.md](docs/MANUAL_TESTING.md).
 
 ## Done
+
+### 1.3.2
+- [x] Bound the database queue and fail new work promptly when it fills.
+- [x] Decay the persisted failed-login count after quiet periods on SQLite and PostgreSQL.
+- [x] Audit reloads, timeout changes and logout revocations. Report failed audit writes and
+      notification configuration in Doctor and add a delivery test command.
+- [x] Warn on address changes when restoring sessions and offer opt-in alerts through Discord and Telegram.
 
 ### Security fixes
 - [x] Paper: portals, inventory drag, armor stands, `PlayerInteractAtEntityEvent` and item use after a
@@ -45,8 +51,6 @@ server checklist is in [docs/MANUAL_TESTING.md](docs/MANUAL_TESTING.md).
 - [ ] Packets a vanilla client can send without a Bukkit event (command block, structure block, game mode
       switch for operators). Unconfirmed; needs a packet-level listener or a live test.
 - [ ] Folia support is covered by unit tests only.
-- [ ] The PostgreSQL SQL added here (`FOR UPDATE`, V4 and V5 migrations, session count) has only run against
-      SQLite in tests.
 
 ### Blocked or not worth the risk
 - [ ] Gradle dependency verification (`verification-metadata.xml`): `paper-api` is a `SNAPSHOT`, which has no
@@ -70,16 +74,15 @@ server checklist is in [docs/MANUAL_TESTING.md](docs/MANUAL_TESTING.md).
       `PlayerCommand`, and the operator tools (command block and minecart, structure block, jigsaw, difficulty).
 - [ ] Fabric packets left open: `SetCarriedItem` (dropping it leaves the hotbar slot out of step with the
       client), `PickItem*` and `ChangeGameMode` (their handler names differ between supported versions).
-- [ ] A new-address notice on session restore, and an alert to Discord or Telegram.
 - [x] Argon2 queue exhaustion: one address holds at most half of the hashing queue at a time.
-- [ ] A failure counter that decays over time, and a bounded database queue.
 - [x] Redis: warning for an unencrypted connection to another machine; after a failure Redis is tried again
       every minute and the log says when it is back.
 - [x] Session restore skips suspended and permanently locked accounts and checks every session of the player.
 - [ ] Proxy forwarding is detected by a heuristic (shared local address), not by reading the proxy settings.
 - [ ] Config and database file permissions, and plaintext webhook and bot tokens in `config.yml`.
-- [ ] Audit events defined but never written (`LOGIN_FAILURE`, `ACCOUNT_LOCKED`, `ADMIN_ACTION`,
-      `SESSION_REVOKED`); audit write errors are swallowed.
+- [x] Audit events: `ACCOUNT_LOCKED` is written by the password or 2FA failure that locks the account,
+      `SESSION_REVOKED` by `/sessions revoke`; `LOGIN_FAILURE` was removed (failures are in `login_attempts`
+      with their reason). A failed audit write is logged as a warning and never fails the login itself.
 - [x] Tests: mixin parity across the 17 Fabric targets (`MixinAuditTest`); concurrent registration on a real
       PostgreSQL (`PostgresIntegrationTest`, runs in CI).
 - [ ] Tests: Paper and Fabric restriction parity.

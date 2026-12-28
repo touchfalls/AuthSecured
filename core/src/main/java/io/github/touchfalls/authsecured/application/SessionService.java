@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
@@ -72,17 +73,17 @@ public class SessionService {
     }
 
     public CompletableFuture<Boolean> isValidActiveSession(UUID playerUuid, byte[] playerIpHash) {
-        if (!enabled) {
-            return CompletableFuture.completedFuture(false);
+        return findValidSession(playerUuid, playerIpHash).thenApply(Optional::isPresent);
+    }
+
+    CompletableFuture<Optional<Session>> findValidSession(UUID playerUuid, byte[] playerIpHash) {
+        if (!enabled || (verifyIp && (playerIpHash == null || playerIpHash.length == 0))) {
+            return CompletableFuture.completedFuture(Optional.empty());
         }
-        if (!persistent) {
-            return initialization.thenApply(ignored -> isValid(volatileSessions.get(playerUuid), playerIpHash));
-        }
-        if (verifyIp && (playerIpHash == null || playerIpHash.length == 0)) {
-            return CompletableFuture.completedFuture(false);
-        }
-        return sessionRepository.findRestorableByPlayerUuid(playerUuid, verifyIp ? playerIpHash : null)
-                .thenApply(opt -> opt.map(session -> isValid(session, playerIpHash)).orElse(false));
+        CompletableFuture<Optional<Session>> found = persistent
+                ? sessionRepository.findRestorableByPlayerUuid(playerUuid, verifyIp ? playerIpHash : null)
+                : initialization.thenApply(ignored -> Optional.ofNullable(volatileSessions.get(playerUuid)));
+        return found.thenApply(opt -> opt.filter(session -> isValid(session, playerIpHash)));
     }
 
     public CompletableFuture<Integer> countActiveSessions(UUID playerUuid) {
@@ -112,7 +113,7 @@ public class SessionService {
             return initialization.thenRun(() -> volatileSessions.entrySet()
                     .removeIf(entry -> accountId.equals(entry.getValue().getAccountId())));
         }
-        return sessionRepository.revokeAllForAccount(accountId);
+        return sessionRepository.revokeAllForAccount(accountId).thenApply(revoked -> null);
     }
 
     /**
@@ -121,15 +122,15 @@ public class SessionService {
      * different IPs, or a reconnect that outlived an earlier one), and /logout must end all
      * of them, not leave an older session still valid.
      */
-    public CompletableFuture<Void> revokeActiveSessionForPlayer(UUID playerUuid) {
+    public CompletableFuture<Optional<Long>> revokeActiveSessionForPlayer(UUID playerUuid) {
         if (!persistent) {
-            // The in-memory map holds at most one session per player, so there is nothing else to revoke.
-            return initialization.thenRun(() -> volatileSessions.remove(playerUuid));
+            return initialization.thenApply(ignored -> Optional.ofNullable(volatileSessions.remove(playerUuid))
+                    .filter(session -> session.isValid(Instant.now())).map(Session::getAccountId));
         }
         return sessionRepository.findActiveByPlayerUuid(playerUuid)
-                .thenCompose(optSession -> optSession
-                        .map(session -> revokeAllSessionsForAccount(session.getAccountId()))
-                        .orElseGet(() -> CompletableFuture.completedFuture(null)));
+                .thenCompose(found -> found.map(session -> sessionRepository.revokeAllForAccount(session.getAccountId())
+                                .thenApply(revoked -> revoked ? Optional.of(session.getAccountId()) : Optional.<Long>empty()))
+                        .orElseGet(() -> CompletableFuture.completedFuture(Optional.empty())));
     }
 
     /**

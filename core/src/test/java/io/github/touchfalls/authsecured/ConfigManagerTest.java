@@ -44,6 +44,7 @@ class ConfigManagerTest {
         assertEquals(60, configManager.getInt("auth-timeout.timeout-seconds", 0));
         assertEquals(18, configManager.getInt("admin.temporary-password.length", 0));
         assertFalse(configManager.getBoolean("notifications.login-failures.enabled", true));
+        assertFalse(configManager.getBoolean("notifications.new-address.enabled", true));
         assertEquals(30, configManager.getInt("logging.audit.retention-days", 0));
         assertEquals(3600, configManager.getInt("logging.audit.cleanup-interval-seconds", 0));
 
@@ -86,8 +87,23 @@ class ConfigManagerTest {
     }
 
     @Test
+    void notificationMigrationKeepsValidYamlReloadable() throws Exception {
+        var config = tempFolder.toPath().resolve("config.yml");
+        for (String yaml : List.of("{}", "{language: ru}", "language: ru\n...\n")) {
+            Files.writeString(config, yaml);
+            assertTrue(configManager.loadConfigurations(), yaml);
+            assertEquals(yaml, Files.readString(config));
+            assertTrue(configManager.loadConfigurations(), yaml);
+            assertEquals(yaml, Files.readString(config));
+            assertEquals(yaml.equals("{}") ? "en" : "ru", configManager.getLocalizationManager().getCurrentLanguage());
+            assertFalse(configManager.getBoolean("notifications.login-failures.enabled", true));
+        }
+    }
+
+    @Test
     void oldConfigReceivesDocumentedNotificationSettings() throws Exception {
         File configFile = new File(tempFolder, "config.yml");
+        var existing = Files.writeString(tempFolder.toPath().resolve("config.yml.tmp"), "unrelated");
         Files.writeString(configFile.toPath(), "language: en\nsession:\n  timeout-seconds: 120\n");
         ConfigManager migrated = new ConfigManager(tempFolder, DUMMY_LOGGER);
 
@@ -96,7 +112,12 @@ class ConfigManagerTest {
         assertTrue(text.contains("notifications:"));
         assertTrue(text.contains("webhook-url:"));
         assertTrue(text.contains("bot-token:"));
+        assertTrue(text.contains("new-address:"));
         assertFalse(migrated.getBoolean("notifications.discord.enabled", true));
+        assertTrue(migrated.loadConfigurations());
+        assertEquals(120, migrated.getInt("session.timeout-seconds", 0));
+        assertEquals(text, Files.readString(configFile.toPath()));
+        assertEquals("unrelated", Files.readString(existing));
     }
 
     @Test

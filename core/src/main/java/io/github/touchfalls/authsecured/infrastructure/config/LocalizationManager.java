@@ -99,8 +99,7 @@ public class LocalizationManager {
             val = getNestedValue(bundledDefaultMessagesMap, path);
         }
 
-        String rawStr = (val instanceof String s) ? s : defaultValue;
-        if (rawStr == null) rawStr = "";
+        String rawStr = colorize(val instanceof String s ? s : defaultValue);
 
         if (placeholders != null && !placeholders.isEmpty()) {
             for (Map.Entry<String, String> entry : placeholders.entrySet()) {
@@ -108,7 +107,7 @@ public class LocalizationManager {
             }
         }
 
-        return colorize(rawStr);
+        return rawStr;
     }
 
     public String getCurrentLanguage() {

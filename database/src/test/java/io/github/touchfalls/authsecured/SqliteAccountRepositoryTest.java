@@ -25,6 +25,12 @@ import java.sql.Statement;
 import java.time.Instant;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -51,6 +57,22 @@ class SqliteAccountRepositoryTest {
                 dbFile.getAbsolutePath(), 2);
         repository = new SqliteAccountRepository(databaseManager.getDataSource(),
                 databaseManager.getDbExecutor());
+    }
+
+    @Test
+    void failuresCannotReplaceASuspensionOrPermanentLock() throws Exception {
+        var uuid = UUID.randomUUID();
+        var id = repository.save(Account.createNew(uuid, "Blocked", "blocked", "hash"), null).join().getId();
+        try (var connection = databaseManager.getDataSource().getConnection();
+             var statement = connection.prepareStatement("UPDATE accounts SET status = ? WHERE id = ?")) {
+            for (String status : new String[]{"SUSPENDED", "LOCKED"}) {
+                statement.setString(1, status);
+                statement.setLong(2, id);
+                statement.executeUpdate();
+                assertEquals(0, repository.incrementFailedAttemptsAtomic(id, 1, 900, 600, Instant.now()).join());
+                assertEquals(status, repository.findByUuid(uuid).join().orElseThrow().getStatus().name());
+            }
+        }
     }
 
     @AfterEach
@@ -120,10 +142,10 @@ class SqliteAccountRepositoryTest {
         Account saved = repository.save(Account.createNew(
                 UUID.randomUUID(), "AtomicUser", "atomicuser", "hash"), null).join();
         Instant now = Instant.now();
-        java.util.List<java.util.concurrent.CompletableFuture<Boolean>> updates =
+        java.util.List<java.util.concurrent.CompletableFuture<Integer>> updates =
                 java.util.stream.IntStream.range(0, 20)
                         .mapToObj(ignored -> repository.incrementFailedAttemptsAtomic(
-                                saved.getId(), 100, 900, now))
+                                saved.getId(), 100, 900, 600, now))
                         .toList();
         updates.forEach(java.util.concurrent.CompletableFuture::join);
 
@@ -140,7 +162,7 @@ class SqliteAccountRepositoryTest {
         Instant now = Instant.now();
         // 5 failures reach maxAttempts=5 and lock the account until now+900s.
         for (int i = 0; i < 5; i++) {
-            repository.incrementFailedAttemptsAtomic(saved.getId(), 5, 900, now).join();
+            repository.incrementFailedAttemptsAtomic(saved.getId(), 5, 900, 600, now).join();
         }
         Account locked = repository.findByUuid(saved.getUuid()).join().orElseThrow();
         assertEquals(5, locked.getFailedLoginAttempts());
@@ -149,7 +171,7 @@ class SqliteAccountRepositoryTest {
         // After the lock has expired, one more wrong guess must not re-lock the account
         // by counting from the stale total of 5; it should start a fresh count of 1.
         Instant afterExpiry = now.plusSeconds(1000);
-        repository.incrementFailedAttemptsAtomic(saved.getId(), 5, 900, afterExpiry).join();
+        repository.incrementFailedAttemptsAtomic(saved.getId(), 5, 900, 600, afterExpiry).join();
 
         Account afterOneMoreFailure = repository.findByUuid(saved.getUuid()).join().orElseThrow();
         assertEquals(1, afterOneMoreFailure.getFailedLoginAttempts());
@@ -166,6 +188,51 @@ class SqliteAccountRepositoryTest {
 
         // No security_events rows were written at all: the cap must still count from accounts.
         assertEquals(2L, repository.countAccountsByIpHash(ipHash).join());
+    }
+
+    @Test
+    void fullQueueFailsReadsAndWritesThroughFuturesAndRecovers() throws Exception {
+        var pool = (ThreadPoolExecutor) databaseManager.getDbExecutor();
+        var started = new CountDownLatch(pool.getCorePoolSize());
+        var release = new CountDownLatch(1);
+        CompletableFuture<Void> drained;
+        var sessions = new DatabaseSessionRepository(databaseManager.getDataSource(), pool, false);
+        try {
+            for (int i = 0; i < pool.getCorePoolSize(); i++) {
+                pool.submit(() -> {
+                    started.countDown();
+                    release.await();
+                    return null;
+                });
+            }
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            int capacity = pool.getQueue().remainingCapacity();
+            assertEquals(128, capacity);
+            for (int i = 0; i < capacity - 1; i++) pool.execute(() -> {});
+            drained = CompletableFuture.runAsync(() -> {}, pool);
+            for (var rejected : java.util.List.of(repository.findByUuid(UUID.randomUUID()),
+                    sessions.deleteExpired(), databaseManager.ping())) {
+                assertTrue(rejected.isCompletedExceptionally());
+                assertTrue(assertThrows(CompletionException.class, rejected::join)
+                        .getCause() instanceof RejectedExecutionException);
+            }
+        } finally {
+            release.countDown();
+        }
+        drained.get(5, TimeUnit.SECONDS);
+        assertTrue(databaseManager.ping().get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void failedAttemptsDecayOnlyAfterFullQuietWindows() {
+        var id = repository.save(Account.createNew(UUID.randomUUID(), "Decay", "decay", "hash"), null).join().getId();
+        Instant t = Instant.parse("2026-01-01T12:00:00Z");
+        assertEquals(1, repository.incrementFailedAttemptsAtomic(id, 5, 900, 10, t).join());
+        assertEquals(2, repository.incrementFailedAttemptsAtomic(id, 5, 900, 10, t.plusMillis(9999)).join());
+        assertEquals(3, repository.incrementFailedAttemptsAtomic(id, 5, 900, 10, t.plusSeconds(10)).join());
+        assertEquals(3, repository.incrementFailedAttemptsAtomic(id, 5, 900, 10, t.plusSeconds(20)).join());
+        assertEquals(2, repository.incrementFailedAttemptsAtomic(id, 5, 900, 10, t.plusSeconds(40)).join());
+        assertEquals(1, repository.incrementFailedAttemptsAtomic(id, 5, 900, 10, t.plusSeconds(100)).join());
     }
 
     @Test
@@ -246,7 +313,7 @@ class SqliteAccountRepositoryTest {
             try (Statement statement = connection.createStatement();
                  ResultSet version = statement.executeQuery("SELECT version FROM authsecured_schema_version")) {
                 assertTrue(version.next());
-                assertEquals(5, version.getInt(1));
+                assertEquals(6, version.getInt(1));
             }
             try (Statement statement = connection.createStatement();
                  ResultSet table = statement.executeQuery(
@@ -263,7 +330,7 @@ class SqliteAccountRepositoryTest {
         Account saved = repository.save(Account.createNew(
                 UUID.randomUUID(), "AuditUser", "audituser", "$argon2id$dummyhash"), null).join();
         DatabaseAuditRepository audit = new DatabaseAuditRepository(
-                databaseManager.getDataSource(), databaseManager.getDbExecutor(), false, LOGGER);
+                databaseManager.getDataSource(), databaseManager.getDbExecutor(), false);
         audit.recordLoginAttempt(new LoginAttempt(
                 null, saved.getId(), new byte[]{1, 2}, false, "INVALID_PASSWORD", Instant.now())).join();
         audit.recordSecurityEvent(new SecurityEvent(
@@ -306,7 +373,7 @@ class SqliteAccountRepositoryTest {
     @Test
     void purgesOldAuditRows() throws Exception {
         DatabaseAuditRepository audit = new DatabaseAuditRepository(
-                databaseManager.getDataSource(), databaseManager.getDbExecutor(), false, LOGGER);
+                databaseManager.getDataSource(), databaseManager.getDbExecutor(), false);
         Instant old = Instant.now().minusSeconds(40L * 86_400);
         audit.recordLoginAttempt(new LoginAttempt(null, null, new byte[]{1}, false,
                 "INVALID_PASSWORD", old)).join();

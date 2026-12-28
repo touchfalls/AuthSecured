@@ -94,7 +94,7 @@ class SessionServiceTest {
         Session newest = Session.create(accountId, playerUuid, "server1", 60);
         Mockito.when(repository.findActiveByPlayerUuid(playerUuid))
                 .thenReturn(CompletableFuture.completedFuture(java.util.Optional.of(newest)));
-        Mockito.when(repository.revokeAllForAccount(accountId)).thenReturn(CompletableFuture.completedFuture(null));
+        Mockito.when(repository.revokeAllForAccount(accountId)).thenReturn(CompletableFuture.completedFuture(true));
 
         SessionService service = new SessionService(repository, true, 30);
         service.revokeActiveSessionForPlayer(playerUuid).join();

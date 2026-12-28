@@ -1,6 +1,7 @@
 package io.github.touchfalls.authsecured.paper.listener;
 
 import io.github.touchfalls.authsecured.application.AuthService;
+import io.github.touchfalls.authsecured.domain.auth.AuthResult;
 import io.github.touchfalls.authsecured.application.AuthenticationTimeoutService;
 import io.github.touchfalls.authsecured.infrastructure.config.ConfigManager;
 import io.github.touchfalls.authsecured.infrastructure.security.IpHashService;
@@ -96,13 +97,16 @@ public class PlayerConnectionListener implements Listener {
         String rawIp = (socketAddress != null && socketAddress.getAddress() != null) ? socketAddress.getAddress().getHostAddress() : "";
         byte[] hashedIp = ipHashService.hashIp(rawIp);
 
-        authService.getSessionService().isValidActiveSession(uuid, hashedIp).thenAccept(hasActiveSession -> {
+        authService.restoreSession(uuid, playerName, hashedIp).thenAccept(result -> {
             scheduler.schedule(player, () -> {
                 if (!isCurrentPlayer(player, uuid)) return;
-                if (hasActiveSession) {
+                if (result == AuthResult.SUCCESS || result == AuthResult.SUCCESS_NEW_ADDRESS) {
                     restrictionManager.setPlayerAuthenticated(uuid);
                     authenticationTimeoutService.clear(uuid);
                     player.sendMessage(configManager.getMessage("messages.session-restored", "&aSession restored automatically!"));
+                    if (result == AuthResult.SUCCESS_NEW_ADDRESS) {
+                        player.sendMessage(configManager.getMessage("messages.login-new-address", "&eLogin from a new address."));
+                    }
                 } else {
                     authService.isRegistered(uuid).thenAccept(registered -> {
                         scheduler.schedule(player, () -> {

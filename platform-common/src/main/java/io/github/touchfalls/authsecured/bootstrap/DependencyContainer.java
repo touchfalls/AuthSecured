@@ -107,7 +107,7 @@ public final class DependencyContainer implements AutoCloseable {
         SessionRepository sessionRepository = new DatabaseSessionRepository(
                 databaseManager.getDataSource(), databaseManager.getDbExecutor(), postgres);
         AuditRepository auditRepository = new DatabaseAuditRepository(
-                databaseManager.getDataSource(), databaseManager.getDbExecutor(), postgres, logger);
+                databaseManager.getDataSource(), databaseManager.getDbExecutor(), postgres);
 
         PasswordHasher passwordHasher = new Argon2PasswordHasher(
                 configManager.getInt("security.password.argon2.memory-kib", 65536, 8192, 1_048_576),
@@ -157,7 +157,7 @@ public final class DependencyContainer implements AutoCloseable {
         this.sessionService.initialize().join();
 
         this.securityService = new SecurityService(
-                auditRepository, configManager.getBoolean("logging.audit.enabled", true));
+                auditRepository, configManager.getBoolean("logging.audit.enabled", true), logger);
         this.maintenanceService = new MaintenanceService(sessionService, securityService, logger,
                 configManager.getInt("logging.audit.cleanup-interval-seconds", 3_600, 60, 86_400),
                 configManager.getInt("logging.audit.retention-days", 30, 1, 3_650),
@@ -187,7 +187,7 @@ public final class DependencyContainer implements AutoCloseable {
                 ipHashService.deriveKey("totp-encryption"), ipHashService.deriveKey("totp-backup"));
         loginService.enableTwoFactor(totpRepository);
         authService.setTwoFactorService(new TwoFactorService(accountRepository, totpRepository, totpService,
-                rateLimitService, securityService, loginService, maxAccountAttempts, accountLockSeconds));
+                rateLimitService, securityService, loginService));
         this.commandExecutor = new UnifiedCommandServiceImpl(authService, platform,
                 configManager.getLocalizationManager(), ipHashService, authenticationTimeoutService);
     }
@@ -247,6 +247,7 @@ public final class DependencyContainer implements AutoCloseable {
     private WebhookSecurityNotifier createSecurityNotifier(PlatformLogger logger) {
         return new WebhookSecurityNotifier(
                 configManager.getBoolean("notifications.login-failures.enabled", false),
+                configManager.getBoolean("notifications.new-address.enabled", false),
                 configManager.getBoolean("notifications.discord.enabled", true),
                 notificationSetting("notifications.discord.webhook-url"),
                 configManager.getBoolean("notifications.telegram.enabled", true),

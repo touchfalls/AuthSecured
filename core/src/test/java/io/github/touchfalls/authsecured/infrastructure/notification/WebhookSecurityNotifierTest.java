@@ -47,7 +47,7 @@ class WebhookSecurityNotifierTest {
     @Test
     void invalidWebhookCannotBreakAuthenticationFlow() {
         WebhookSecurityNotifier notifier = new WebhookSecurityNotifier(
-                true, true, "not a valid URI", false, "", "", 10, LOGGER);
+                true, false, true, "not a valid URI", false, "", "", 10, LOGGER);
 
         assertDoesNotThrow(() -> notifier.loginFailure("Player", "INVALID_PASSWORD"));
     }
@@ -56,9 +56,9 @@ class WebhookSecurityNotifierTest {
     void rejectsNonDiscordHostsAndNonHttpsSchemes() {
         PlatformLogger logger = mock(PlatformLogger.class);
         WebhookSecurityNotifier first = new WebhookSecurityNotifier(
-                true, true, "http://discord.com/api/webhooks/1/token", false, "", "", 10, logger);
+                true, false, true, "http://discord.com/api/webhooks/1/token", false, "", "", 10, logger);
         WebhookSecurityNotifier second = new WebhookSecurityNotifier(
-                true, true, "https://evil.example/api/webhooks/1/token", false, "", "", 10, logger);
+                true, false, true, "https://evil.example/api/webhooks/1/token", false, "", "", 10, logger);
         assertDoesNotThrow(() -> first.loginFailure("Player", "INVALID_PASSWORD"));
         assertDoesNotThrow(() -> second.loginFailure("Player", "INVALID_PASSWORD"));
         verify(logger, times(2)).warning(contains("Discord webhook URL is invalid"));
@@ -106,12 +106,34 @@ class WebhookSecurityNotifierTest {
     }
 
     @Test
+    void newAddressAlertsAreOptInAndHaveAnIndependentCooldown() {
+        HttpClient client = mock(HttpClient.class);
+        when(client.sendAsync(any(), any())).thenAnswer(call -> response(200, "{\"ok\":true}"));
+        notifier(WEBHOOK, TOKEN, client, LOGGER).newAddress("Player");
+        verifyNoInteractions(client);
+        var both = new WebhookSecurityNotifier(true, true, true, WEBHOOK, true, TOKEN, CHAT, 300, LOGGER, client);
+        both.loginFailure("Player", "INVALID_PASSWORD");
+        both.newAddress("Player");
+        both.newAddress("player");
+        ArgumentCaptor<HttpRequest> requests = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(client, times(4)).sendAsync(requests.capture(), any());
+        assertEquals("{\"content\":\"AuthSecured: login from a new address for Player\"}",
+                body(requests.getAllValues().get(2)));
+        assertEquals("chat_id=%40test_channel&text=AuthSecured%3A+login+from+a+new+address+for+Player",
+                body(requests.getAllValues().get(3)));
+        var addressOnly = new WebhookSecurityNotifier(false, true, true, WEBHOOK, false, "", "", 300, LOGGER, client);
+        addressOnly.loginFailure("Player", "INVALID_PASSWORD");
+        addressOnly.newAddress("Player");
+        verify(client, times(5)).sendAsync(any(), any());
+    }
+
+    @Test
     void distinguishesInvalidMissingAndDisabledChannelsWithoutSending() {
         HttpClient client = mock(HttpClient.class);
         WebhookSecurityNotifier invalid = notifier("https://discord.com/api/webhooks/1", "", client, LOGGER);
         assertEquals(List.of(new Result(DISCORD, Status.INVALID, 0), new Result(TELEGRAM, Status.MISSING, 0)),
                 invalid.test(List.of(DISCORD, TELEGRAM)).join());
-        WebhookSecurityNotifier disabled = new WebhookSecurityNotifier(false, true, WEBHOOK, true, TOKEN, CHAT,
+        WebhookSecurityNotifier disabled = new WebhookSecurityNotifier(false, false, true, WEBHOOK, true, TOKEN, CHAT,
                 300, LOGGER, client);
         assertEquals(List.of(new Result(DISCORD, Status.DISABLED, 0), new Result(TELEGRAM, Status.DISABLED, 0)),
                 disabled.test(List.of(DISCORD, TELEGRAM)).join());
@@ -177,12 +199,12 @@ class WebhookSecurityNotifierTest {
         // A brand-new, legitimate name must still be tracked, not silently dropped.
         notifier.loginFailure("RealPlayer", "INVALID_PASSWORD");
         assertEquals(10_000, cooldowns.size());
-        assertTrue(cooldowns.containsKey("realplayer"));
+        assertTrue(cooldowns.containsKey("login failure:realplayer"));
     }
 
     private static WebhookSecurityNotifier notifier(String webhook, String token, HttpClient client,
                                                     PlatformLogger logger) {
-        return new WebhookSecurityNotifier(true, true, webhook, true, token, CHAT, 300, logger, client);
+        return new WebhookSecurityNotifier(true, false, true, webhook, true, token, CHAT, 300, logger, client);
     }
 
     private static CompletableFuture<HttpResponse<String>> response(int status, String body) {

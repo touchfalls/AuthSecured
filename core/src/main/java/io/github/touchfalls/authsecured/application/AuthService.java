@@ -54,6 +54,21 @@ public class AuthService {
         return loginService.login(playerUuid, username, password, ipHash);
     }
 
+    public CompletableFuture<AuthResult> restoreSession(UUID playerUuid, String username, byte[] ipHash) {
+        return sessionService.findValidSession(playerUuid, ipHash).thenCompose(found -> {
+            if (found.isEmpty()) return CompletableFuture.completedFuture(AuthResult.NO_SESSION);
+            return loginService.notePreviousAddress(found.get().getAccountId(), username, ipHash)
+                    .thenApply(changed -> changed ? AuthResult.SUCCESS_NEW_ADDRESS : AuthResult.SUCCESS);
+        });
+    }
+
+    public CompletableFuture<Void> revokeSavedSessions(UUID playerUuid) {
+        return sessionService.revokeActiveSessionForPlayer(playerUuid)
+                .thenCompose(id -> id.map(accountId -> securityService.logSecurityEvent(
+                                accountId, SecurityEventType.SESSION_REVOKED, null, "{}"))
+                        .orElseGet(() -> CompletableFuture.completedFuture(null)));
+    }
+
     private volatile TwoFactorService twoFactorService;
 
     public void setTwoFactorService(TwoFactorService twoFactorService) {

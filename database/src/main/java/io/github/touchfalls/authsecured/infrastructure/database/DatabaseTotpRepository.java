@@ -28,7 +28,7 @@ public class DatabaseTotpRepository implements TotpRepository {
 
     @Override
     public CompletableFuture<Optional<State>> find(Long accountId) {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(
                          "SELECT totp_secret, totp_enabled, totp_last_step, totp_backup_codes "
@@ -47,14 +47,14 @@ public class DatabaseTotpRepository implements TotpRepository {
 
     @Override
     public CompletableFuture<Void> savePending(Long accountId, byte[] encryptedSecret) {
-        return CompletableFuture.runAsync(() -> update(
+        return DatabaseTasks.runAsync(() -> update(
                 "UPDATE accounts SET totp_secret = ?, totp_enabled = ?, totp_last_step = 0, totp_backup_codes = NULL "
                         + "WHERE id = ?", encryptedSecret, false, accountId), executor);
     }
 
     @Override
     public CompletableFuture<Boolean> enable(Long accountId, long usedStep, List<String> backupCodeHashes) {
-        return CompletableFuture.supplyAsync(() -> update(
+        return DatabaseTasks.supplyAsync(() -> update(
                 "UPDATE accounts SET totp_enabled = ?, totp_last_step = ?, totp_backup_codes = ? "
                         + "WHERE id = ? AND totp_secret IS NOT NULL AND totp_enabled = ?",
                 true, usedStep, String.join(",", backupCodeHashes), accountId, false) > 0, executor);
@@ -62,14 +62,14 @@ public class DatabaseTotpRepository implements TotpRepository {
 
     @Override
     public CompletableFuture<Boolean> useStep(Long accountId, long step) {
-        return CompletableFuture.supplyAsync(() -> update(
+        return DatabaseTasks.supplyAsync(() -> update(
                 "UPDATE accounts SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?",
                 step, accountId, step) > 0, executor);
     }
 
     @Override
     public CompletableFuture<Boolean> consumeBackupCode(Long accountId, String hash) {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             try (Connection conn = dataSource.getConnection()) {
                 conn.setAutoCommit(false);
                 List<String> codes;
@@ -99,7 +99,7 @@ public class DatabaseTotpRepository implements TotpRepository {
 
     @Override
     public CompletableFuture<Void> disable(Long accountId) {
-        return CompletableFuture.runAsync(() -> update(
+        return DatabaseTasks.runAsync(() -> update(
                 "UPDATE accounts SET totp_secret = NULL, totp_enabled = ?, totp_last_step = 0, "
                         + "totp_backup_codes = NULL WHERE id = ?", false, accountId), executor);
     }

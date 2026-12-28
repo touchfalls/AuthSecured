@@ -60,7 +60,7 @@ public final class AuthAdminCommand implements TabExecutor {
             case "doctor" -> operations.doctor().whenComplete((lines, error) -> sendResult(sender, lines, error));
             case "notifications" -> handleNotifications(sender, args);
             case "reload" -> {
-                boolean reloaded = container.reloadConfig();
+                boolean reloaded = operations.reload(actor(sender));
                 sender.sendMessage(message(reloaded ? "messages.admin-reloaded" : "messages.admin-reload-failed",
                         reloaded ? "&aConfiguration and localization reloaded."
                                 : "&cReload rejected. The previous valid configuration is still active."));
@@ -122,7 +122,7 @@ public final class AuthAdminCommand implements TabExecutor {
         }
         try {
             long seconds = Long.parseLong(args[2]);
-            operations.setSessionTimeoutSeconds(seconds);
+            operations.setSessionTimeoutSeconds(seconds, actor(sender));
             sender.sendMessage(message("messages.admin-session-changed",
                     "&aSession timeout changed immediately to &e{seconds} seconds&a. "
                             + "Update config.yml to keep it after restart.",
@@ -207,6 +207,10 @@ public final class AuthAdminCommand implements TabExecutor {
             sender.sendMessage(message("messages.admin-temporary-password-expires",
                     "&7Expires at: {expires}. The player must use /changepassword <temporary> <new>.",
                     Map.of("expires", reset.getExpiresAt().toString())));
+            if (sender instanceof org.bukkit.entity.Player) {
+                sender.sendMessage(message("messages.admin-temporary-password-warning",
+                        "&cThe password stays in your chat history. Clear it with F3 + D, especially when streaming or recording."));
+            }
         } finally {
             Arrays.fill(password, '\0');
             reset.destroy();

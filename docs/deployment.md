@@ -25,14 +25,15 @@ Internet ──► Proxy (optional) ──► Paper/Purpur plugin or Fabric serv
   administrator runs `/authadmin resetpassword` for them. Without the variable the
   secret is the generated `ip-secret.key` file, which needs the same care.
 - `AUTHSECURED_REDIS_URI`: Optional Redis connection string
-- `AUTHSECURED_DISCORD_WEBHOOK`: Optional Discord webhook for failed-login alerts
+- `AUTHSECURED_DISCORD_WEBHOOK`: Optional Discord webhook for login alerts
 - `AUTHSECURED_TELEGRAM_BOT_TOKEN`: Optional Telegram bot token
 - `AUTHSECURED_TELEGRAM_CHAT_ID`: Telegram destination used with the bot token
 
 Keep every credential in the server environment. Do not paste database
 passwords, webhook URLs, or Telegram bot tokens directly into `config.yml`.
-Enable alerts with `notifications.login-failures.enabled` and restart after
-changing notification endpoints.
+Enable `notifications.login-failures.enabled` for failed attempts and
+`notifications.new-address.enabled` for address changes on successful logins and restored
+sessions. Restart after changing alert settings.
 
 For proxied offline-mode backends, restrict direct backend access and configure
 the proxy's secure player forwarding. Otherwise UUIDs and client addresses are

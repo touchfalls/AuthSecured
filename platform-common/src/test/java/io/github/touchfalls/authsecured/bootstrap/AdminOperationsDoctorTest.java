@@ -81,8 +81,26 @@ class AdminOperationsDoctorTest {
     private List<String> doctor(String databaseType, boolean secretFromEnvironment,
                                 boolean verifyIp, boolean onlineMode) {
         return operations(databaseType, secretFromEnvironment, verifyIp, onlineMode,
-                new WebhookSecurityNotifier(false, false, "", false, "", "", 300, mock(PlatformLogger.class)))
+                new WebhookSecurityNotifier(false, false, false, "", false, "", "", 300, mock(PlatformLogger.class)))
                 .doctor().join();
+    }
+
+    @Test
+    void doctorSummaryIgnoresCustomMessageColors() throws IOException {
+        Path lang = Files.createDirectories(directory.resolve("lang"));
+        Files.writeString(lang.resolve("messages_en.yml"), """
+                messages:
+                  admin-doctor-check-fail: '[FAIL] {message}'
+                  admin-doctor-problems: 'problems'
+                  admin-doctor-healthy: 'healthy'
+                """);
+        assertEquals("problems", doctor("sqlite", true, false, false).getLast());
+        Files.writeString(lang.resolve("messages_en.yml"), """
+                messages:
+                  admin-doctor-title: '&cDiagnostics'
+                  admin-doctor-healthy: 'healthy'
+                """);
+        assertEquals("healthy", doctor("sqlite", true, true, false).getLast());
     }
 
     @Test

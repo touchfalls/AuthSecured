@@ -103,6 +103,16 @@ class LocalizationManagerTest {
     }
 
     @Test
+    void twoFactorSetupLinkPreservesQueryParametersInEveryLanguage() {
+        String uri = "otpauth://totp/AuthSecured:Steve?secret=ABC&issuer=AuthSecured&algorithm=SHA1&digits=6&period=30";
+        for (String language : BUNDLED_LANGUAGES) {
+            localizationManager.init(language);
+            String message = localizationManager.getMessage("messages.two-factor-setup-link", "", Map.of("uri", uri));
+            assertTrue(message.contains("§f" + uri), language);
+        }
+    }
+
+    @Test
     void testPlaceholderSubstitution() {
         localizationManager.init("en");
         String msg = localizationManager.getMessage("messages.login-usage", "&cUsage: /login <password>", Map.of("user", "Player1"));

@@ -14,6 +14,10 @@ import java.util.concurrent.ExecutorService;
 
 public class DatabaseSessionRepository implements SessionRepository {
 
+    private static final String SELECT_SESSION =
+            "SELECT s.id, s.account_id, a.uuid AS player_uuid, s.token_hash, s.server_id, " +
+            "s.created_at, s.expires_at, s.revoked_at FROM sessions s JOIN accounts a ON a.id = s.account_id ";
+
     private final DataSource dataSource;
     private final ExecutorService executor;
     private final boolean isPostgres;
@@ -26,7 +30,7 @@ public class DatabaseSessionRepository implements SessionRepository {
 
     @Override
     public CompletableFuture<Void> save(Session session) {
-        return CompletableFuture.runAsync(() -> {
+        return DatabaseTasks.runAsync(() -> {
             String sql = "INSERT INTO sessions (id, account_id, token_hash, server_id, created_at, expires_at, revoked_at) " +
                     "VALUES (?, ?, ?, ?, ?, ?, ?)";
             try (Connection conn = dataSource.getConnection();
@@ -57,9 +61,8 @@ public class DatabaseSessionRepository implements SessionRepository {
 
     @Override
     public CompletableFuture<Optional<Session>> findById(UUID sessionId) {
-        return CompletableFuture.supplyAsync(() -> {
-            String sql = "SELECT id, account_id, token_hash, server_id, created_at, expires_at, revoked_at " +
-                    "FROM sessions WHERE id = ?";
+        return DatabaseTasks.supplyAsync(() -> {
+            String sql = SELECT_SESSION + "WHERE s.id = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
                 if (isPostgres) {
@@ -81,7 +84,7 @@ public class DatabaseSessionRepository implements SessionRepository {
 
     @Override
     public CompletableFuture<Integer> countActiveByPlayerUuid(UUID playerUuid) {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             String sql = isPostgres ?
                     "SELECT COUNT(*) FROM sessions s JOIN accounts a ON s.account_id = a.id " +
                             "WHERE a.uuid = ? AND s.revoked_at IS NULL AND s.expires_at > NOW()" :
@@ -115,9 +118,8 @@ public class DatabaseSessionRepository implements SessionRepository {
     }
 
     private CompletableFuture<Optional<Session>> findActive(UUID playerUuid, byte[] ipHash, boolean restorable) {
-        return CompletableFuture.supplyAsync(() -> {
-            String sql = "SELECT s.id, s.account_id, a.uuid AS player_uuid, s.token_hash, s.server_id, s.created_at, s.expires_at, s.revoked_at " +
-                    "FROM sessions s JOIN accounts a ON s.account_id = a.id " +
+        return DatabaseTasks.supplyAsync(() -> {
+            String sql = SELECT_SESSION +
                     "WHERE a.uuid = ? AND s.revoked_at IS NULL AND s.expires_at > " + (isPostgres ? "NOW() " : "? ") +
                     (restorable ? "AND a.status <> 'SUSPENDED' AND NOT (a.status = 'LOCKED' AND a.locked_until IS NULL) " : "") +
                     // Matched in SQL, not on the newest row only: a login from a second address
@@ -150,7 +152,7 @@ public class DatabaseSessionRepository implements SessionRepository {
 
     @Override
     public CompletableFuture<Void> revoke(UUID sessionId) {
-        return CompletableFuture.runAsync(() -> {
+        return DatabaseTasks.runAsync(() -> {
             String sql = "UPDATE sessions SET revoked_at = ? WHERE id = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
@@ -169,8 +171,8 @@ public class DatabaseSessionRepository implements SessionRepository {
     }
 
     @Override
-    public CompletableFuture<Void> revokeAllForAccount(Long accountId) {
-        return CompletableFuture.runAsync(() -> {
+    public CompletableFuture<Boolean> revokeAllForAccount(Long accountId) {
+        return DatabaseTasks.supplyAsync(() -> {
             String sql = "UPDATE sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
@@ -181,7 +183,7 @@ public class DatabaseSessionRepository implements SessionRepository {
                     stmt.setString(1, Instant.now().toString());
                     stmt.setLong(2, accountId);
                 }
-                stmt.executeUpdate();
+                return stmt.executeUpdate() > 0;
             } catch (SQLException e) {
                 throw new RuntimeException("Error revoking all sessions for account", e);
             }
@@ -190,7 +192,7 @@ public class DatabaseSessionRepository implements SessionRepository {
 
     @Override
     public CompletableFuture<Void> extendActive(Collection<UUID> playerUuids, Instant expiresAt) {
-        return CompletableFuture.runAsync(() -> {
+        return DatabaseTasks.runAsync(() -> {
             String sql = isPostgres ?
                     "UPDATE sessions SET expires_at = ? WHERE revoked_at IS NULL AND expires_at > NOW() " +
                             "AND account_id = (SELECT id FROM accounts WHERE uuid = ?)" :
@@ -219,7 +221,7 @@ public class DatabaseSessionRepository implements SessionRepository {
 
     @Override
     public CompletableFuture<Void> deleteExpired() {
-        return CompletableFuture.runAsync(() -> {
+        return DatabaseTasks.runAsync(() -> {
             String sql = isPostgres ?
                     "DELETE FROM sessions WHERE expires_at < NOW() OR revoked_at IS NOT NULL" :
                     "DELETE FROM sessions WHERE expires_at < ? OR revoked_at IS NOT NULL";
@@ -237,7 +239,7 @@ public class DatabaseSessionRepository implements SessionRepository {
 
     @Override
     public CompletableFuture<Void> deleteAll() {
-        return CompletableFuture.runAsync(() -> {
+        return DatabaseTasks.runAsync(() -> {
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement("DELETE FROM sessions")) {
                 stmt.executeUpdate();
@@ -258,12 +260,7 @@ public class DatabaseSessionRepository implements SessionRepository {
         String revokedStr = !isPostgres ? rs.getString("revoked_at") : null;
         Instant revokedAt = isPostgres ? (revokedTs != null ? revokedTs.toInstant() : null) : (revokedStr != null ? Instant.parse(revokedStr) : null);
 
-        UUID playerUuid;
-        try {
-            playerUuid = isPostgres ? rs.getObject("player_uuid", UUID.class) : UUID.fromString(rs.getString("player_uuid"));
-        } catch (SQLException e) {
-            playerUuid = UUID.randomUUID();
-        }
+        UUID playerUuid = isPostgres ? rs.getObject("player_uuid", UUID.class) : UUID.fromString(rs.getString("player_uuid"));
         return new Session(id, accountId, playerUuid, tokenHash, serverId, createdAt, expiresAt, revokedAt);
     }
 }

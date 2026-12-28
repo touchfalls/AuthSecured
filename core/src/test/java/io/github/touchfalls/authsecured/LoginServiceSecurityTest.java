@@ -83,8 +83,44 @@ class LoginServiceSecurityTest {
             verify(passwords).verifyPasswordAsync(any(), eq("hash"));
             verify(limits).recordFailedLoginAttempt("player", new byte[]{1});
             verify(security).logLoginAttempt(account.getId(), new byte[]{1}, false, "ACCOUNT_LOCKED");
-            verify(accounts, never()).incrementFailedAttemptsAtomic(any(), anyInt(), anyLong(), any());
+            verify(accounts, never()).incrementFailedAttemptsAtomic(any(), anyInt(), anyLong(), anyLong(), any());
             verify(accounts, never()).resetFailedAttemptsAtomic(any(), any());
+        }
+    }
+
+    @Test
+    void theFailureThatLocksTheAccountIsAudited() {
+        for (int count : new int[]{4, 5}) {
+            AccountRepository accounts = mock(AccountRepository.class);
+            PasswordService passwords = mock(PasswordService.class);
+            RateLimitService limits = mock(RateLimitService.class);
+            SecurityService security = mock(SecurityService.class);
+            UUID uuid = UUID.randomUUID();
+            Instant now = Instant.now();
+            Account account = new Account(7L, uuid, "Player", "player", "hash",
+                    io.github.touchfalls.authsecured.domain.account.AccountStatus.ACTIVE,
+                    0, null, now, now, null, now);
+
+            when(limits.isIpRateLimited(any())).thenReturn(CompletableFuture.completedFuture(false));
+            when(limits.isAccountRateLimited(anyString())).thenReturn(CompletableFuture.completedFuture(false));
+            when(limits.recordFailedLoginAttempt(anyString(), any())).thenReturn(CompletableFuture.completedFuture(null));
+            when(security.logLoginAttempt(any(), any(), anyBoolean(), anyString()))
+                    .thenReturn(CompletableFuture.completedFuture(null));
+            when(security.logSecurityEvent(any(), any(), any(), anyString()))
+                    .thenReturn(CompletableFuture.completedFuture(null));
+            when(accounts.findByUuid(uuid)).thenReturn(CompletableFuture.completedFuture(Optional.of(account)));
+            when(accounts.incrementFailedAttemptsAtomic(any(), anyInt(), anyLong(), anyLong(), any()))
+                    .thenReturn(CompletableFuture.completedFuture(count));
+            when(passwords.verifyPasswordAsync(any(), eq("hash"))).thenReturn(CompletableFuture.completedFuture(false));
+
+            LoginService service = new LoginService(accounts, passwords, limits,
+                    mock(SessionService.class), security, 5, 900);
+
+            assertEquals(AuthResult.INVALID_PASSWORD,
+                    service.login(uuid, "Player", "guess".toCharArray(), new byte[]{1}).join());
+            verify(security, times(count == 5 ? 1 : 0)).logSecurityEvent(7L,
+                    io.github.touchfalls.authsecured.domain.security.SecurityEventType.ACCOUNT_LOCKED,
+                    new byte[]{1}, "{}");
         }
     }
 
@@ -131,8 +167,8 @@ class LoginServiceSecurityTest {
         when(security.logLoginAttempt(any(), any(), anyBoolean(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         when(accounts.findByUuid(uuid)).thenReturn(CompletableFuture.completedFuture(Optional.of(account)));
-        when(accounts.incrementFailedAttemptsAtomic(any(), anyInt(), anyLong(), any()))
-                .thenReturn(CompletableFuture.completedFuture(true));
+        when(accounts.incrementFailedAttemptsAtomic(any(), anyInt(), anyLong(), anyLong(), any()))
+                .thenReturn(CompletableFuture.completedFuture(1));
         when(passwords.verifyPasswordAsync(any(), eq("hash"))).thenReturn(hashing);
 
         LoginService service = new LoginService(accounts, passwords, limits,
@@ -204,11 +240,13 @@ class LoginServiceSecurityTest {
                     .thenReturn(CompletableFuture.completedFuture(Optional.ofNullable(previous)));
             when(passwords.verifyPasswordAsync(any(), eq("hash"))).thenReturn(CompletableFuture.completedFuture(true));
 
-            LoginService service = new LoginService(accounts, passwords, limits, sessions, security, 5, 900);
+            SecurityNotifier notifier = mock(SecurityNotifier.class);
+            LoginService service = new LoginService(accounts, passwords, limits, sessions, security, 5, 900, notifier);
 
             AuthResult expected = previous != null && previous[0] == 9
                     ? AuthResult.SUCCESS_NEW_ADDRESS : AuthResult.SUCCESS;
             assertEquals(expected, service.login(uuid, "Player", "pw".toCharArray(), new byte[]{1}).join());
+            verify(notifier, times(expected == AuthResult.SUCCESS_NEW_ADDRESS ? 1 : 0)).newAddress("Player");
         }
     }
 

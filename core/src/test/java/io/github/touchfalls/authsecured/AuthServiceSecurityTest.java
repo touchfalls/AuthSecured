@@ -88,8 +88,8 @@ class AuthServiceSecurityTest {
         when(passwords.validatePolicy(any())).thenReturn(true);
         when(passwords.verifyPasswordAsync(any(), eq("hash"))).thenReturn(CompletableFuture.completedFuture(false));
         when(accounts.findByUuid(uuid)).thenReturn(CompletableFuture.completedFuture(Optional.of(account)));
-        when(accounts.incrementFailedAttemptsAtomic(any(), anyInt(), anyLong(), any()))
-                .thenReturn(CompletableFuture.completedFuture(true));
+        when(accounts.incrementFailedAttemptsAtomic(any(), anyInt(), anyLong(), anyLong(), any()))
+                .thenReturn(CompletableFuture.completedFuture(1));
         LoginService login = new LoginService(accounts, passwords, limits, mock(SessionService.class),
                 security, 5, 900);
         AuthService service = new AuthService(mock(RegistrationService.class), login,
@@ -97,7 +97,7 @@ class AuthServiceSecurityTest {
 
         assertEquals(AuthResult.INVALID_PASSWORD, service.changePassword(uuid, "Player",
                 "guess123456".toCharArray(), "newPassword12".toCharArray(), IP).join());
-        verify(accounts).incrementFailedAttemptsAtomic(any(), eq(5), eq(900L), any());
+        verify(accounts).incrementFailedAttemptsAtomic(any(), eq(5), eq(900L), eq(600L), any());
         verify(limits).recordFailedLoginAttempt("player", IP);
         verify(accounts, never()).updatePasswordHash(any(), any(), any());
     }
@@ -168,6 +168,7 @@ class AuthServiceSecurityTest {
 
     private static RateLimitService permissiveLimits() {
         RateLimitService limits = mock(RateLimitService.class);
+        when(limits.getAccountWindowSeconds()).thenReturn(600L);
         when(limits.isIpRateLimited(any())).thenReturn(CompletableFuture.completedFuture(false));
         when(limits.isAccountRateLimited(anyString())).thenReturn(CompletableFuture.completedFuture(false));
         when(limits.recordFailedLoginAttempt(anyString(), any())).thenReturn(CompletableFuture.completedFuture(null));
@@ -182,5 +183,22 @@ class AuthServiceSecurityTest {
         when(security.logSecurityEvent(any(), any(SecurityEventType.class), any(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         return security;
+    }
+
+    @Test
+    void onlyActualSessionRevocationsAreAudited() {
+        SessionService sessions = mock(SessionService.class);
+        SecurityService security = mock(SecurityService.class);
+        UUID uuid = UUID.randomUUID();
+        when(sessions.revokeActiveSessionForPlayer(uuid)).thenReturn(CompletableFuture.completedFuture(Optional.of(9L)))
+                .thenReturn(CompletableFuture.completedFuture(Optional.<Long>empty()));
+        when(security.logSecurityEvent(any(), any(), any(), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        AuthService service = new AuthService(mock(RegistrationService.class), mock(LoginService.class),
+                mock(PasswordService.class), sessions, security, mock(AccountRepository.class));
+
+        service.revokeSavedSessions(uuid).join();
+        service.revokeSavedSessions(uuid).join();
+        verify(security).logSecurityEvent(9L, SecurityEventType.SESSION_REVOKED, null, "{}");
     }
 }

@@ -68,12 +68,12 @@ class TwoFactorServiceTest {
         repository = new MemoryTotpRepository();
         accounts = mock(AccountRepository.class);
         limits = mock(RateLimitService.class);
-        login = mock(LoginService.class);
         SecurityService security = mock(SecurityService.class);
         Account account = Account.createNew(uuid, "Player", "player", "hash");
         when(accounts.findByUuid(uuid)).thenReturn(CompletableFuture.completedFuture(Optional.of(account)));
-        when(accounts.incrementFailedAttemptsAtomic(any(), anyInt(), anyLong(), any()))
-                .thenReturn(CompletableFuture.completedFuture(true));
+        when(accounts.incrementFailedAttemptsAtomic(any(), anyInt(), anyLong(), anyLong(), any()))
+                .thenReturn(CompletableFuture.completedFuture(1));
+        when(limits.getAccountWindowSeconds()).thenReturn(600L);
         when(limits.isIpRateLimited(any())).thenReturn(CompletableFuture.completedFuture(false));
         when(limits.isAccountRateLimited(anyString())).thenReturn(CompletableFuture.completedFuture(false));
         when(limits.recordFailedLoginAttempt(anyString(), any())).thenReturn(CompletableFuture.completedFuture(null));
@@ -81,9 +81,10 @@ class TwoFactorServiceTest {
                 .thenReturn(CompletableFuture.completedFuture(null));
         when(security.logSecurityEvent(any(), any(), any(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(null));
-        when(login.completeLogin(any(), eq(uuid), anyString(), any()))
-                .thenReturn(CompletableFuture.completedFuture(false));
-        service = new TwoFactorService(accounts, repository, totp, limits, security, login, 5, 900);
+        login = spy(new LoginService(accounts, mock(PasswordService.class), limits, mock(SessionService.class),
+                security, 5, 900));
+        doReturn(CompletableFuture.completedFuture(false)).when(login).completeLogin(any(), eq(uuid), anyString(), any());
+        service = new TwoFactorService(accounts, repository, totp, limits, security, login);
     }
 
     private String currentCode() {
@@ -119,7 +120,7 @@ class TwoFactorServiceTest {
 
         assertEquals(TwoFactorService.Status.INVALID_CODE, service.verifyLogin(uuid, "123456", ip).join().status());
 
-        verify(accounts).incrementFailedAttemptsAtomic(any(), eq(5), eq(900L), any());
+        verify(accounts).incrementFailedAttemptsAtomic(any(), eq(5), eq(900L), eq(600L), any());
         verify(limits).recordFailedLoginAttempt("player", ip);
         verify(login, never()).completeLogin(any(), any(), any(), any());
     }
@@ -168,7 +169,7 @@ class TwoFactorServiceTest {
 
         CompletableFuture<TwoFactorService.Outcome> first = service.verifyLogin(uuid, "123456", ip);
         assertEquals(TwoFactorService.Status.RATE_LIMITED, service.verifyLogin(uuid, "654321", ip).join().status());
-        verify(accounts, never()).incrementFailedAttemptsAtomic(any(), anyInt(), anyLong(), any());
+        verify(accounts, never()).incrementFailedAttemptsAtomic(any(), anyInt(), anyLong(), anyLong(), any());
 
         slow.complete(false);
         assertEquals(TwoFactorService.Status.INVALID_CODE, first.join().status());

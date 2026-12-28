@@ -15,12 +15,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /** Optional Discord and Telegram alert transport with per-player anti-spam cooldown. */
@@ -50,27 +49,32 @@ public final class WebhookSecurityNotifier implements SecurityNotifier, AutoClos
         private Destination(Status status) { this(status, null); }
     }
 
-    private final boolean enabled;
+    private final boolean failuresEnabled;
+    private final boolean newAddressEnabled;
     private final HttpClient client;
     private final Destination discord;
     private final Destination telegram;
     private final String telegramChatId;
     private final long cooldownSeconds;
     private final PlatformLogger logger;
-    private final Map<String, Instant> lastNotification = new ConcurrentHashMap<>();
+    private final LinkedHashMap<String, Instant> lastNotification = new LinkedHashMap<>();
     private long lastTest = System.nanoTime() - TEST_INTERVAL_NANOS;
 
-    public WebhookSecurityNotifier(boolean enabled, boolean discordEnabled, String discordWebhookUrl,
+    public WebhookSecurityNotifier(boolean failuresEnabled, boolean newAddressEnabled,
+                                   boolean discordEnabled, String discordWebhookUrl,
                                    boolean telegramEnabled, String telegramBotToken, String telegramChatId,
                                    long cooldownSeconds, PlatformLogger logger) {
-        this(enabled, discordEnabled, discordWebhookUrl, telegramEnabled, telegramBotToken, telegramChatId,
+        this(failuresEnabled, newAddressEnabled, discordEnabled, discordWebhookUrl, telegramEnabled, telegramBotToken, telegramChatId,
                 cooldownSeconds, logger, null);
     }
 
-    WebhookSecurityNotifier(boolean enabled, boolean discordEnabled, String discordWebhookUrl,
+    WebhookSecurityNotifier(boolean failuresEnabled, boolean newAddressEnabled,
+                            boolean discordEnabled, String discordWebhookUrl,
                             boolean telegramEnabled, String telegramBotToken, String telegramChatId,
                             long cooldownSeconds, PlatformLogger logger, HttpClient client) {
-        this.enabled = enabled;
+        this.failuresEnabled = failuresEnabled;
+        this.newAddressEnabled = newAddressEnabled;
+        boolean enabled = isEnabled();
         this.telegramChatId = safe(telegramChatId);
         this.discord = discordDestination(enabled && discordEnabled, safe(discordWebhookUrl));
         this.telegram = telegramDestination(enabled && telegramEnabled, safe(telegramBotToken), this.telegramChatId);
@@ -87,7 +91,7 @@ public final class WebhookSecurityNotifier implements SecurityNotifier, AutoClos
         }
     }
 
-    public boolean isEnabled() { return enabled; }
+    public boolean isEnabled() { return failuresEnabled || newAddressEnabled; }
 
     public Status status(Channel channel) { return destination(channel).status(); }
 
@@ -114,40 +118,45 @@ public final class WebhookSecurityNotifier implements SecurityNotifier, AutoClos
 
     @Override
     public void loginFailure(String username, String reason) {
+        if (failuresEnabled) alert(username, "login failure", " (" + sanitize(reason, 48) + ")");
+    }
+
+    @Override
+    public void newAddress(String username) {
+        if (newAddressEnabled) alert(username, "login from a new address", "");
+    }
+
+    private void alert(String username, String event, String detail) {
         if (client == null) return;
         try {
             String safeUsername = sanitize(username, 16);
-            String safeReason = sanitize(reason, 48);
-            String key = safeUsername.toLowerCase(Locale.ROOT);
-            Instant now = Instant.now();
-            if (lastNotification.size() >= MAX_COOLDOWN_ENTRIES && !lastNotification.containsKey(key)) {
-                lastNotification.entrySet().removeIf(entry ->
-                        entry.getValue().plusSeconds(cooldownSeconds).isBefore(now));
-            }
-            // Evict the oldest entry rather than refusing new ones: an attacker rotating
-            // through many fake names must not permanently silence alerts for real players.
-            if (lastNotification.size() >= MAX_COOLDOWN_ENTRIES && !lastNotification.containsKey(key)) {
-                evictOldest();
-            }
-            Instant previous = lastNotification.putIfAbsent(key, now);
-            if (previous != null && previous.plusSeconds(cooldownSeconds).isAfter(now)) {
-                return;
-            }
-            lastNotification.put(key, now);
-            String text = "AuthSecured: login failure for " + safeUsername + " (" + safeReason + ")";
+            String key = event + ":" + safeUsername.toLowerCase(Locale.ROOT);
+            if (!reserveAlert(key)) return;
+            String text = "AuthSecured: " + event + " for " + safeUsername + detail;
             for (Channel channel : Channel.values()) {
                 if (status(channel) != Status.READY) continue;
                 send(channel, text).thenAccept(result -> {
                     if (result.status() != Status.SENT) {
-                        String detail = result.status() == Status.HTTP_ERROR
+                        String failure = result.status() == Status.HTTP_ERROR
                                 ? "HTTP " + result.httpStatus() : result.status().name();
-                        logger.warning("AuthSecured " + channel.label() + " notification failed (" + detail + ").");
+                        logger.warning("AuthSecured " + channel.label() + " notification failed (" + failure + ").");
                     }
                 });
             }
         } catch (RuntimeException exception) {
             logger.warning("AuthSecured login notification configuration is invalid.");
         }
+    }
+
+    private synchronized boolean reserveAlert(String key) {
+        Instant now = Instant.now();
+        Instant previous = lastNotification.get(key);
+        if (previous != null && previous.plusSeconds(cooldownSeconds).isAfter(now)) {
+            return false;
+        }
+        lastNotification.putLast(key, now);
+        if (lastNotification.size() > MAX_COOLDOWN_ENTRIES) lastNotification.pollFirstEntry();
+        return true;
     }
 
     private Destination destination(Channel channel) {
@@ -204,18 +213,6 @@ public final class WebhookSecurityNotifier implements SecurityNotifier, AutoClos
     static String sanitize(String value, int maximumLength) {
         String safeValue = value == null ? "unknown" : value.replaceAll("[^A-Za-z0-9_.:-]", "_");
         return safeValue.substring(0, Math.min(maximumLength, safeValue.length()));
-    }
-
-    private void evictOldest() {
-        String oldest = null;
-        Instant oldestTime = null;
-        for (Map.Entry<String, Instant> entry : lastNotification.entrySet()) {
-            if (oldestTime == null || entry.getValue().isBefore(oldestTime)) {
-                oldestTime = entry.getValue();
-                oldest = entry.getKey();
-            }
-        }
-        if (oldest != null) lastNotification.remove(oldest);
     }
 
     private static String safe(String value) { return value == null ? "" : value.trim(); }

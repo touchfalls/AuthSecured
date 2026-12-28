@@ -23,7 +23,8 @@ public interface SessionRepository {
     /** Number of still-valid sessions of the account behind this player, across all servers. */
     CompletableFuture<Integer> countActiveByPlayerUuid(UUID playerUuid);
     CompletableFuture<Void> revoke(UUID sessionId);
-    CompletableFuture<Void> revokeAllForAccount(Long accountId);
+    /** Returns true if any unrevoked sessions were ended. */
+    CompletableFuture<Boolean> revokeAllForAccount(Long accountId);
 
     /**
      * Moves the expiry of every still-valid session of these players' accounts to

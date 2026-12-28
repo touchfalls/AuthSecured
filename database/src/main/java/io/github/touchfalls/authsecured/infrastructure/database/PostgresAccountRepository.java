@@ -26,7 +26,7 @@ public class PostgresAccountRepository implements AccountRepository {
 
     @Override
     public CompletableFuture<Optional<Account>> findByUuid(UUID uuid) {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             String sql = "SELECT id, uuid, username, username_normalized, password_hash, status, " +
                     "failed_login_attempts, locked_until, created_at, updated_at, last_login_at, " +
                     "password_changed_at, password_change_required, temporary_password_expires_at FROM accounts WHERE uuid = ?";
@@ -47,7 +47,7 @@ public class PostgresAccountRepository implements AccountRepository {
 
     @Override
     public CompletableFuture<Optional<Account>> findByUsernameNormalized(String usernameNormalized) {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             String sql = "SELECT id, uuid, username, username_normalized, password_hash, status, " +
                     "failed_login_attempts, locked_until, created_at, updated_at, last_login_at, " +
                     "password_changed_at, password_change_required, temporary_password_expires_at FROM accounts WHERE username_normalized = ?";
@@ -68,7 +68,7 @@ public class PostgresAccountRepository implements AccountRepository {
 
     @Override
     public CompletableFuture<Account> save(Account account, byte[] registrationIpHash, int maxAccountsPerIp) {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             String sql = "INSERT INTO accounts (uuid, username, username_normalized, password_hash, status, " +
                     "failed_login_attempts, locked_until, created_at, updated_at, last_login_at, password_changed_at, " +
                     "password_change_required, temporary_password_expires_at, registration_ip_hash) " +
@@ -121,7 +121,7 @@ public class PostgresAccountRepository implements AccountRepository {
 
     @Override
     public CompletableFuture<Boolean> updatePasswordHash(Long accountId, String newPasswordHash, Instant now) {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             String sql = "UPDATE accounts SET password_hash = ?, password_changed_at = ?, updated_at = ?, "
                     + "password_change_required = FALSE, temporary_password_expires_at = NULL WHERE id = ?";
             try (Connection conn = dataSource.getConnection();
@@ -141,7 +141,7 @@ public class PostgresAccountRepository implements AccountRepository {
     @Override
     public CompletableFuture<Boolean> replacePasswordHash(Long accountId, String expectedHash, String newPasswordHash,
                                                           Instant now) {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             String sql = "UPDATE accounts SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
@@ -158,9 +158,9 @@ public class PostgresAccountRepository implements AccountRepository {
 
     @Override
     public CompletableFuture<Boolean> unlock(Long accountId, Instant now) {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             String sql = "UPDATE accounts SET status = 'ACTIVE', locked_until = NULL, "
-                    + "failed_login_attempts = 0, updated_at = ? WHERE id = ?";
+                    + "failed_login_attempts = 0, last_failed_at_ms = NULL, updated_at = ? WHERE id = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
                 stmt.setTimestamp(1, Timestamp.from(now));
@@ -174,10 +174,10 @@ public class PostgresAccountRepository implements AccountRepository {
 
     @Override
     public CompletableFuture<Boolean> setTemporaryPassword(Long accountId, String passwordHash, Instant expiresAt, Instant now) {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             String sql = "UPDATE accounts SET password_hash = ?, password_change_required = TRUE, "
                     + "temporary_password_expires_at = ?, password_changed_at = ?, updated_at = ?, "
-                    + "status = 'ACTIVE', locked_until = NULL, failed_login_attempts = 0 WHERE id = ?";
+                    + "status = 'ACTIVE', locked_until = NULL, failed_login_attempts = 0, last_failed_at_ms = NULL WHERE id = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
                 Timestamp nowTs = Timestamp.from(now);
@@ -194,42 +194,15 @@ public class PostgresAccountRepository implements AccountRepository {
     }
 
     @Override
-    public CompletableFuture<Boolean> incrementFailedAttemptsAtomic(Long accountId, int maxAttempts,
-                                                                     long lockDurationSeconds, Instant now) {
-        return CompletableFuture.supplyAsync(() -> {
-            // An expired lock resets the counter to 1 instead of adding to the stale count:
-            // otherwise one more failure after the lock expires immediately re-locks the account.
-            String resetIfLockExpired = "(CASE WHEN status = 'LOCKED' AND locked_until <= ? "
-                    + "THEN 1 ELSE failed_login_attempts + 1 END)";
-            String sql = "UPDATE accounts SET "
-                    + "failed_login_attempts = " + resetIfLockExpired + ", "
-                    + "status = CASE WHEN status = 'SUSPENDED' THEN status "
-                    + "WHEN " + resetIfLockExpired + " >= ? THEN 'LOCKED' "
-                    + "WHEN status = 'LOCKED' THEN 'ACTIVE' ELSE status END, "
-                    + "locked_until = CASE WHEN status = 'SUSPENDED' THEN locked_until "
-                    + "WHEN " + resetIfLockExpired + " >= ? THEN ? ELSE NULL END, "
-                    + "updated_at = ? WHERE id = ?";
-            try (Connection conn = dataSource.getConnection();
-                 PreparedStatement stmt = conn.prepareStatement(sql)) {
-                Timestamp nowTs = Timestamp.from(now);
-                stmt.setTimestamp(1, nowTs);
-                stmt.setTimestamp(2, nowTs);
-                stmt.setInt(3, maxAttempts);
-                stmt.setTimestamp(4, nowTs);
-                stmt.setInt(5, maxAttempts);
-                stmt.setTimestamp(6, Timestamp.from(now.plusSeconds(lockDurationSeconds)));
-                stmt.setTimestamp(7, nowTs);
-                stmt.setLong(8, accountId);
-                return stmt.executeUpdate() > 0;
-            } catch (SQLException e) {
-                throw new RuntimeException("Error atomically incrementing failed attempts", e);
-            }
-        }, executor);
+    public CompletableFuture<Integer> incrementFailedAttemptsAtomic(Long accountId, int maxAttempts,
+                                                                     long lockSeconds, long windowSeconds, Instant now) {
+        return DatabaseTasks.supplyAsync(() -> FailedAttempts.increment(dataSource, true, accountId,
+                maxAttempts, lockSeconds, windowSeconds, now), executor);
     }
 
     @Override
     public CompletableFuture<Optional<byte[]>> exchangeLastLoginIpHash(Long accountId, byte[] ipHash) {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             try (Connection conn = dataSource.getConnection()) {
                 conn.setAutoCommit(false);
                 byte[] previous = null;
@@ -256,8 +229,8 @@ public class PostgresAccountRepository implements AccountRepository {
 
     @Override
     public CompletableFuture<Boolean> resetFailedAttemptsAtomic(Long accountId, Instant now) {
-        return CompletableFuture.supplyAsync(() -> {
-            String sql = "UPDATE accounts SET failed_login_attempts = 0, locked_until = NULL, "
+        return DatabaseTasks.supplyAsync(() -> {
+            String sql = "UPDATE accounts SET failed_login_attempts = 0, last_failed_at_ms = NULL, locked_until = NULL, "
                     + "status = CASE WHEN status = 'LOCKED' THEN 'ACTIVE' ELSE status END, "
                     + "last_login_at = ?, updated_at = ? WHERE id = ?";
             try (Connection conn = dataSource.getConnection();
@@ -274,7 +247,7 @@ public class PostgresAccountRepository implements AccountRepository {
 
     @Override
     public CompletableFuture<Boolean> delete(UUID uuid) {
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             String sql = "DELETE FROM accounts WHERE uuid = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
@@ -291,7 +264,7 @@ public class PostgresAccountRepository implements AccountRepository {
         if (ipHash == null || ipHash.length == 0) {
             return CompletableFuture.completedFuture(0L);
         }
-        return CompletableFuture.supplyAsync(() -> {
+        return DatabaseTasks.supplyAsync(() -> {
             // Counts the accounts table directly so the cap survives disabled audit
             // logging and audit retention, instead of depending on security_events rows.
             try (Connection conn = dataSource.getConnection()) {
