@@ -44,8 +44,8 @@ The complete target list and Fabric API mapping are documented in
 
 ## Build
 
-Requirements: Bash and a JDK capable of running Gradle 9.9.0. Gradle toolchains
-select Java 21 for Minecraft 1.21.x and Java 25-compatible bytecode for 26.x.
+Requirements: Bash and JDK 25+ (JDK 26 recommended) to run Gradle 9.9.0 and Fabric Loom 1.20.2. Gradle toolchains
+select Java 21 for Paper / Minecraft 1.21.x and Java 25-compatible bytecode for 26.x.
 
 ```bash
 ./build_and_test.sh
