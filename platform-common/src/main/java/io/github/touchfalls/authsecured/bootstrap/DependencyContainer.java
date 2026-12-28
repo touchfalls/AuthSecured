@@ -248,9 +248,9 @@ public final class DependencyContainer implements AutoCloseable {
         return new WebhookSecurityNotifier(
                 configManager.getBoolean("notifications.login-failures.enabled", false),
                 configManager.getBoolean("notifications.new-address.enabled", false),
-                configManager.getBoolean("notifications.discord.enabled", true),
+                configManager.getBoolean("notifications.discord.enabled", false),
                 notificationSetting("notifications.discord.webhook-url"),
-                configManager.getBoolean("notifications.telegram.enabled", true),
+                configManager.getBoolean("notifications.telegram.enabled", false),
                 notificationSetting("notifications.telegram.bot-token"),
                 notificationSetting("notifications.telegram.chat-id"),
                 configManager.getInt("notifications.login-failures.cooldown-seconds", 300, 10, 86_400),

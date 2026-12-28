@@ -133,11 +133,25 @@ class WebhookSecurityNotifierTest {
         WebhookSecurityNotifier invalid = notifier("https://discord.com/api/webhooks/1", "", client, LOGGER);
         assertEquals(List.of(new Result(DISCORD, Status.INVALID, 0), new Result(TELEGRAM, Status.MISSING, 0)),
                 invalid.test(List.of(DISCORD, TELEGRAM)).join());
-        WebhookSecurityNotifier disabled = new WebhookSecurityNotifier(false, false, true, WEBHOOK, true, TOKEN, CHAT,
+        WebhookSecurityNotifier disabled = new WebhookSecurityNotifier(true, false, false, WEBHOOK, false, TOKEN, CHAT,
                 300, LOGGER, client);
         assertEquals(List.of(new Result(DISCORD, Status.DISABLED, 0), new Result(TELEGRAM, Status.DISABLED, 0)),
                 disabled.test(List.of(DISCORD, TELEGRAM)).join());
         verifyNoInteractions(client);
+    }
+
+    @Test
+    void enabledChannelsCanBeTestedBeforeLiveAlertsAreEnabled() {
+        HttpClient client = mock(HttpClient.class);
+        when(client.sendAsync(any(), any())).thenAnswer(call -> response(200, "{\"ok\":true}"));
+        WebhookSecurityNotifier notifier = new WebhookSecurityNotifier(false, false, true, WEBHOOK, true, TOKEN, CHAT,
+                300, LOGGER, client);
+        notifier.loginFailure("Player", "INVALID_PASSWORD");
+        notifier.newAddress("Player");
+        verifyNoInteractions(client);
+        assertEquals(List.of(new Result(DISCORD, Status.SENT, 200), new Result(TELEGRAM, Status.SENT, 200)),
+                notifier.test(List.of(DISCORD, TELEGRAM)).join());
+        verify(client, times(2)).sendAsync(any(), any());
     }
 
     @Test

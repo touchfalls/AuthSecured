@@ -74,10 +74,9 @@ public final class WebhookSecurityNotifier implements SecurityNotifier, AutoClos
                             long cooldownSeconds, PlatformLogger logger, HttpClient client) {
         this.failuresEnabled = failuresEnabled;
         this.newAddressEnabled = newAddressEnabled;
-        boolean enabled = isEnabled();
         this.telegramChatId = safe(telegramChatId);
-        this.discord = discordDestination(enabled && discordEnabled, safe(discordWebhookUrl));
-        this.telegram = telegramDestination(enabled && telegramEnabled, safe(telegramBotToken), this.telegramChatId);
+        this.discord = discordDestination(discordEnabled, safe(discordWebhookUrl));
+        this.telegram = telegramDestination(telegramEnabled, safe(telegramBotToken), this.telegramChatId);
         this.cooldownSeconds = Math.max(10, cooldownSeconds);
         this.logger = logger;
         this.client = discord.status() == Status.READY || telegram.status() == Status.READY

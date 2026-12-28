@@ -43,6 +43,34 @@ class LoginAuditIntegrationTest {
     }
 
     @Test
+    void adminReloadAndTimeoutChangesAreAudited() throws Exception {
+        try (var container = start()) {
+            var operations = new AdminOperations(container);
+            var actor = UUID.randomUUID();
+            assertTrue(operations.reload(actor));
+            operations.setSessionTimeoutSeconds(300, actor);
+            assertEquals(300L, operations.getSessionTimeoutSeconds());
+
+            var payloads = new java.util.ArrayList<String>();
+            long deadline = System.currentTimeMillis() + 2_000L;
+            while (payloads.size() < 2 && System.currentTimeMillis() < deadline) {
+                payloads.clear();
+                try (var connection = container.getDatabaseManager().getDataSource().getConnection();
+                     var statement = connection.createStatement();
+                     var rows = statement.executeQuery(
+                             "SELECT metadata FROM security_events WHERE event_type = 'ADMIN_ACTION' ORDER BY id")) {
+                    while (rows.next()) payloads.add(rows.getString(1));
+                }
+                if (payloads.size() < 2) Thread.sleep(10);
+            }
+            assertEquals(java.util.List.of(
+                    "{\"actor\":\"" + actor + "\",\"operation\":\"reload\",\"result\":true}",
+                    "{\"actor\":\"" + actor + "\",\"operation\":\"settimeout\",\"result\":300}"), payloads);
+            assertEquals(0, container.getSecurityService().failedWrites());
+        }
+    }
+
+    @Test
     void lostAuditRowIsReportedByDoctorAndDoesNotUndoRegistration() throws Exception {
         try (var container = start()) {
             try (var connection = container.getDatabaseManager().getDataSource().getConnection();

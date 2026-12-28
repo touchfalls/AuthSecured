@@ -259,6 +259,7 @@ public class LoginService {
     }
 
     CompletableFuture<Void> recordFailure(Account account, byte[] ipHash, String reason) {
+        securityNotifier.loginFailure(account.getUsername(), reason);
         return accountRepository.incrementFailedAttemptsAtomic(account.getId(), maxFailedAttempts,
                         lockDurationSeconds, rateLimitService.getAccountWindowSeconds(), Instant.now())
                 .thenCompose(count -> rateLimitService.recordFailedLoginAttempt(account.getUsernameNormalized(), ipHash)
@@ -280,7 +281,6 @@ public class LoginService {
                     .thenApply(v -> rejected(AuthResult.ACCOUNT_LOCKED, normalized));
         }
         if (!valid) {
-            securityNotifier.loginFailure(alertName, "INVALID_PASSWORD");
             return recordFailure(account, ipHash, "INVALID_PASSWORD")
                     .thenApply(v -> rejected(AuthResult.INVALID_PASSWORD, normalized));
         }

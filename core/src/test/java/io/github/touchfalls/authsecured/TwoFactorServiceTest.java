@@ -4,6 +4,7 @@ import io.github.touchfalls.authsecured.application.*;
 import io.github.touchfalls.authsecured.domain.account.Account;
 import io.github.touchfalls.authsecured.infrastructure.security.TotpService;
 import io.github.touchfalls.authsecured.ports.AccountRepository;
+import io.github.touchfalls.authsecured.ports.SecurityNotifier;
 import io.github.touchfalls.authsecured.ports.TotpRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -60,6 +61,7 @@ class TwoFactorServiceTest {
     private MemoryTotpRepository repository;
     private AccountRepository accounts;
     private RateLimitService limits;
+    private SecurityNotifier notifier;
     private LoginService login;
     private TwoFactorService service;
 
@@ -68,6 +70,7 @@ class TwoFactorServiceTest {
         repository = new MemoryTotpRepository();
         accounts = mock(AccountRepository.class);
         limits = mock(RateLimitService.class);
+        notifier = mock(SecurityNotifier.class);
         SecurityService security = mock(SecurityService.class);
         Account account = Account.createNew(uuid, "Player", "player", "hash");
         when(accounts.findByUuid(uuid)).thenReturn(CompletableFuture.completedFuture(Optional.of(account)));
@@ -82,7 +85,7 @@ class TwoFactorServiceTest {
         when(security.logSecurityEvent(any(), any(), any(), anyString()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         login = spy(new LoginService(accounts, mock(PasswordService.class), limits, mock(SessionService.class),
-                security, 5, 900));
+                security, 5, 900, notifier));
         doReturn(CompletableFuture.completedFuture(false)).when(login).completeLogin(any(), eq(uuid), anyString(), any());
         service = new TwoFactorService(accounts, repository, totp, limits, security, login);
     }
@@ -122,6 +125,7 @@ class TwoFactorServiceTest {
 
         verify(accounts).incrementFailedAttemptsAtomic(any(), eq(5), eq(900L), eq(600L), any());
         verify(limits).recordFailedLoginAttempt("player", ip);
+        verify(notifier).loginFailure("Player", "INVALID_TWO_FACTOR_CODE");
         verify(login, never()).completeLogin(any(), any(), any(), any());
     }
 
