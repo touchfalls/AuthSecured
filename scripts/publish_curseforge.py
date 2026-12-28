@@ -19,36 +19,17 @@ import argparse
 import json
 import os
 import pathlib
-import re
 import sys
 import urllib.error
 import urllib.request
 import uuid
 
+from publish_modrinth import PAPER_GAME_VERSIONS, fabric_targets, project_version
+
 FABRIC_API_BASE = "https://minecraft.curseforge.com/api"
 BUKKIT_API_BASE = "https://dev.bukkit.org/api"
 USER_AGENT = "touchfalls/AuthSecured release script (github.com/touchfalls/AuthSecured)"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-
-PAPER_GAME_VERSIONS = [
-    "1.21", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8",
-    "1.21.9", "1.21.10", "1.21.11", "26.1", "26.1.1", "26.1.2", "26.2", "26.3", "26.4", "26.4.1",
-]
-
-
-def project_version() -> str:
-    match = re.search(r'version = "([^"]+)"', (ROOT / "build.gradle.kts").read_text())
-    if not match:
-        sys.exit("Cannot read the project version from build.gradle.kts")
-    return match.group(1)
-
-
-def fabric_targets() -> list[str]:
-    text = (ROOT / "build_fabric_matrix.sh").read_text()
-    block = re.search(r"versions=\((.*?)\)", text, re.DOTALL)
-    if not block:
-        sys.exit("Cannot read Fabric versions from build_fabric_matrix.sh")
-    return re.findall(r'"([^"]+)"', block.group(1))
 
 
 def load_token(required: bool = True) -> str | None:
@@ -92,27 +73,28 @@ def multipart(metadata: dict, file_path: pathlib.Path):
 
 def index_game_versions(version_types: list[dict], versions: list[dict]) -> dict[str, dict[str, int]]:
     """Groups CurseForge version IDs into minecraft, loader, java, and environment lookups."""
-    type_slugs = {entry["id"]: entry.get("slug", "") for entry in version_types}
+    type_slugs = {entry["id"]: entry.get("slug", "").lower() for entry in version_types}
     minecraft: dict[str, int] = {}
     loaders: dict[str, int] = {}
     java: dict[str, int] = {}
     env: dict[str, int] = {}
 
     for entry in versions:
-        type_slug = type_slugs.get(entry.get("gameVersionTypeID"), "")
+        type_id = entry.get("gameVersionTypeID")
+        type_slug = type_slugs.get(type_id, "")
         name = entry.get("name", "")
         slug = entry.get("slug", "")
         vid = entry["id"]
-        if type_slug == "modloader":
+        if type_slug in ("modloader", "mod-loaders") or type_id == 68441:
             loaders[slug.lower()] = vid
             loaders[name.lower()] = vid
-        elif type_slug == "java":
+        elif type_slug == "java" or name.lower().startswith("java "):
             java[slug.lower()] = vid
             java[name.lower()] = vid
-        elif type_slug == "environment":
+        elif type_slug == "environment" or type_id == 75208:
             env[slug.lower()] = vid
             env[name.lower()] = vid
-        elif type_slug.startswith("minecraft-"):
+        elif type_slug.startswith("minecraft") or "bukkit" in type_slug or type_slug.startswith("cb"):
             minecraft[name] = vid
             minecraft[slug] = vid
     return {"minecraft": minecraft, "loaders": loaders, "java": java, "env": env}
@@ -126,8 +108,9 @@ def resolve_fabric_version_ids(mc_versions: list[str], catalog: dict[str, dict[s
             raise ValueError(f"CurseForge has no Minecraft version entry for '{mc_version}'")
         ids.append(mc_id)
     fabric_id = catalog["loaders"].get("fabric")
-    if fabric_id is not None:
-        ids.append(fabric_id)
+    if fabric_id is None:
+        raise ValueError("CurseForge catalog has no 'fabric' modloader entry")
+    ids.append(fabric_id)
     server_id = catalog["env"].get("server")
     if server_id is not None:
         ids.append(server_id)
@@ -253,6 +236,7 @@ def main():
             ids = upload["metadata"].get("gameVersions", "unresolved (no token)")
             print(f"would   {label} gameVersions={ids}")
             continue
+        # shortcut: CurseForge legacy upload API has no endpoint to check existing files; upgrade if Eternal API is added.
         body, content_type = multipart(upload["metadata"], upload["file"])
         created = request("POST", f"{upload['api_base']}/projects/{upload['project_id']}/upload-file",
                           token, body, content_type)

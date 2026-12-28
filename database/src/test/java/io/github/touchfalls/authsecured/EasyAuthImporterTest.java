@@ -100,6 +100,62 @@ class EasyAuthImporterTest {
         assertEquals(argonHash, repository.findByUuid(existingUuid).join().orElseThrow().getPasswordHash());
     }
 
+    @Test
+    void prefersForcedUuidOverUuidColumnAndSupportsCustomTableName(@TempDir Path tempDir) throws Exception {
+        Argon2PasswordHasher hasher = new Argon2PasswordHasher(1024, 1, 1, 16, 8);
+        String hash = hasher.hash("ForcedPass42".toCharArray());
+        UUID originalUuid = UUID.randomUUID();
+        UUID forcedUuid = UUID.randomUUID();
+
+        Path easyAuthDb = tempDir.resolve("custom_easyauth.db");
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + easyAuthDb);
+             Statement stmt = connection.createStatement()) {
+            stmt.execute("CREATE TABLE custom_players (username TEXT UNIQUE NOT NULL, uuid TEXT NULL, data TEXT NOT NULL)");
+            try (PreparedStatement insert = connection.prepareStatement(
+                    "INSERT INTO custom_players (username, uuid, data) VALUES (?, ?, ?)")) {
+                insert.setString(1, "ForcedPlayer");
+                insert.setString(2, originalUuid.toString());
+                insert.setString(3, "{\"password\":\"" + hash + "\",\"forced_uuid\":\"" + forcedUuid + "\"}");
+                insert.executeUpdate();
+            }
+        }
+
+        EasyAuthImporter.Result result = EasyAuthImporter.importFromSqlite(easyAuthDb, repository).join();
+        assertEquals(new EasyAuthImporter.Result(1, 0, 0), result);
+        assertTrue(repository.findByUuid(forcedUuid).join().isPresent());
+        assertTrue(repository.findByUuid(originalUuid).join().isEmpty());
+    }
+
+    @Test
+    void rejectsConcurrentImportOnSameRepository(@TempDir Path tempDir) throws Exception {
+        Argon2PasswordHasher hasher = new Argon2PasswordHasher(1024, 1, 1, 16, 8);
+        String hash = hasher.hash("Pass12345".toCharArray());
+        Path easyAuthDb = tempDir.resolve("concurrent.db");
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + easyAuthDb);
+             Statement stmt = connection.createStatement()) {
+            stmt.execute("CREATE TABLE easyauth (username TEXT UNIQUE NOT NULL, data TEXT NOT NULL)");
+            stmt.execute("INSERT INTO easyauth (username, data) VALUES ('First', '{\"password\":\"" + hash + "\"}')");
+        }
+
+        var saveStarted = new java.util.concurrent.CountDownLatch(1);
+        var releaseSave = new java.util.concurrent.CompletableFuture<Account>();
+        io.github.touchfalls.authsecured.ports.AccountRepository blockingRepo =
+                org.mockito.Mockito.mock(io.github.touchfalls.authsecured.ports.AccountRepository.class);
+        org.mockito.Mockito.when(blockingRepo.save(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.isNull()))
+                .thenAnswer(inv -> {
+                    saveStarted.countDown();
+                    return releaseSave;
+                });
+
+        var first = EasyAuthImporter.importFromSqlite(easyAuthDb, blockingRepo);
+        assertTrue(saveStarted.await(5, java.util.concurrent.TimeUnit.SECONDS));
+        var second = EasyAuthImporter.importFromSqlite(easyAuthDb, blockingRepo);
+        assertTrue(second.isCompletedExceptionally());
+
+        releaseSave.complete(Account.createNew(UUID.randomUUID(), "First", "first", hash));
+        assertEquals(new EasyAuthImporter.Result(1, 0, 0), first.join());
+    }
+
     private static void insertRow(PreparedStatement stmt, String username, String uuid, String data) throws Exception {
         stmt.setString(1, username);
         stmt.setString(2, username.toLowerCase());

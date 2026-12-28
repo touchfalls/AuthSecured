@@ -51,7 +51,7 @@ jobs:
             21
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
       - name: Run tests and build Paper jar
-        run: ./gradlew $GRADLE_TOOLCHAINS clean test :platform-paper:build
+        run: ./gradlew $GRADLE_TOOLCHAINS clean :core:test :database:test :platform-common:test :platform-paper:build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-paper
@@ -94,7 +94,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
           path: build/libs
@@ -111,14 +111,15 @@ jobs:
         env:
           MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
         run: python3 scripts/publish_modrinth.py --publish
+      # CurseForge upload API has no duplicate check; re-running this step uploads duplicate files.
       - name: Publish to CurseForge
         env:
           CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
           CURSEFORGE_PROJECT_ID: ${{ secrets.CURSEFORGE_PROJECT_ID }}
           CURSEFORGE_PAPER_PROJECT_ID: ${{ secrets.CURSEFORGE_PAPER_PROJECT_ID }}
         run: |
-          if [ -n "$CURSEFORGE_TOKEN" ] && [ -n "$CURSEFORGE_PROJECT_ID" ]; then
+          if [ -n "$CURSEFORGE_TOKEN" ] && { [ -n "$CURSEFORGE_PROJECT_ID" ] || [ -n "$CURSEFORGE_PAPER_PROJECT_ID" ]; }; then
             python3 scripts/publish_curseforge.py --publish
           else
-            echo "Skipping CurseForge publish (CURSEFORGE_TOKEN or CURSEFORGE_PROJECT_ID not set)."
+            echo "Skipping CurseForge publish (CURSEFORGE_TOKEN or CurseForge project ID not set)."
           fi

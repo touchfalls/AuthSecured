@@ -11,9 +11,9 @@ Internet ──► Proxy (optional) ──► Paper/Purpur plugin or Fabric serv
 ## Platform installation
 
 - Paper-compatible server: copy `authsecured-paper-<version>.jar` to `plugins/`.
-- Fabric server: copy the exactly matching `authsecured-fabric-<version>+mc<minecraft_version>.jar`
-  and Fabric API to `mods/`. See [SUPPORTED_VERSIONS.md](../SUPPORTED_VERSIONS.md) for the
-  current `<version>` and the Fabric API release each Minecraft version needs.
+- Fabric server: copy `authsecured-fabric-<version>+mc26.x.jar` for any 26.x release
+  (or `+mc1.21.1` / `+mc1.21.11` for 1.21.x) and the matching Fabric API to `mods/`.
+  See [SUPPORTED_VERSIONS.md](../SUPPORTED_VERSIONS.md) for the full mapping.
 - Use Java 21 for Minecraft 1.21.x and Java 25 or newer for Minecraft 26.x.
 - Never load both AuthSecured artifacts in one server process.
 

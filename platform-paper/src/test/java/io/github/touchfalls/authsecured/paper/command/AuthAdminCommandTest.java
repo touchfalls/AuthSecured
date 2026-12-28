@@ -53,4 +53,36 @@ class AuthAdminCommandTest {
         assertEquals(List.of("discord", "telegram"), command.onTabComplete(sender, null, "authadmin",
                 new String[]{"notifications", "test", ""}));
     }
+
+    @Test
+    void importRequiresItsOwnPermissionAndJoinsPathArguments() {
+        DependencyContainer container = mock(DependencyContainer.class);
+        ConfigManager config = mock(ConfigManager.class);
+        var platform = mock(io.github.touchfalls.authsecured.ports.AuthPlatform.class);
+        var logger = mock(io.github.touchfalls.authsecured.ports.PlatformLogger.class);
+        when(container.getConfigManager()).thenReturn(config);
+        when(container.getPlatform()).thenReturn(platform);
+        when(platform.getLogger()).thenReturn(logger);
+        when(config.getMessage(eq("messages.no-permission"), anyString())).thenReturn("permission denied");
+        when(config.getMessage(eq("messages.admin-import-failed"), anyString())).thenReturn("import failed");
+
+        CommandSender sender = mock(CommandSender.class);
+        when(sender.hasPermission("authsecured.admin.status")).thenReturn(true);
+        PaperScheduler scheduler = mock(PaperScheduler.class);
+        doAnswer(call -> {
+            call.<Runnable>getArgument(1).run();
+            return null;
+        }).when(scheduler).schedule(eq(sender), any());
+        AuthAdminCommand command = new AuthAdminCommand(container, null, scheduler);
+
+        command.onCommand(sender, null, "authadmin", new String[]{"import", "easyauth", "missing dir", "easyauth.db"});
+        verify(sender).sendMessage("permission denied");
+        assertEquals(List.of(), command.onTabComplete(sender, null, "authadmin", new String[]{"import", ""}));
+
+        when(sender.hasPermission("authsecured.admin.import")).thenReturn(true);
+        assertEquals(List.of("easyauth"), command.onTabComplete(sender, null, "authadmin", new String[]{"import", ""}));
+        command.onCommand(sender, null, "authadmin", new String[]{"import", "easyauth", "missing dir", "easyauth.db"});
+        verify(sender).sendMessage("import failed");
+        verify(logger).warning(contains("IllegalArgumentException"));
+    }
 }

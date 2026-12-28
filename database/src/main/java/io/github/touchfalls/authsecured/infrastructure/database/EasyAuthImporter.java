@@ -23,8 +23,10 @@ import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Imports accounts from an EasyAuth SQLite database (table {@code easyauth} or any table with
@@ -37,14 +39,28 @@ public final class EasyAuthImporter {
 
     private record ParsedBatch(List<Account> accounts, int skippedInvalid) { }
 
+    private static final Set<AccountRepository> ACTIVE_IMPORTS = ConcurrentHashMap.newKeySet();
+
     private EasyAuthImporter() {}
 
     public static CompletableFuture<Result> importFromSqlite(Path sourceFile, AccountRepository target) {
         if (sourceFile == null || !Files.isRegularFile(sourceFile)) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("EasyAuth database file not found"));
         }
-        return CompletableFuture.supplyAsync(() -> readAccounts(sourceFile))
-                .thenCompose(batch -> saveSequentially(batch.accounts(), 0, 0, 0, batch.skippedInvalid(), target));
+        if (target == null) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Account repository is required"));
+        }
+        if (!ACTIVE_IMPORTS.add(target)) {
+            return CompletableFuture.failedFuture(new IllegalStateException("EasyAuth import is already running"));
+        }
+        try {
+            return CompletableFuture.supplyAsync(() -> readAccounts(sourceFile))
+                    .thenCompose(batch -> saveSequentially(batch.accounts(), 0, 0, 0, batch.skippedInvalid(), target))
+                    .whenComplete((result, error) -> ACTIVE_IMPORTS.remove(target));
+        } catch (RuntimeException exception) {
+            ACTIVE_IMPORTS.remove(target);
+            throw exception;
+        }
     }
 
     private static CompletableFuture<Result> saveSequentially(List<Account> accounts, int index,
@@ -107,8 +123,8 @@ public final class EasyAuthImporter {
         String password = data.optString("password", "").trim();
         if (!Argon2PasswordHasher.isSupportedHash(password)) return null;
 
-        UUID uuid = parseUuid(rawUuid);
-        if (uuid == null) uuid = parseUuid(data.optString("forced_uuid", null));
+        UUID uuid = parseUuid(data.optString("forced_uuid", null));
+        if (uuid == null) uuid = parseUuid(rawUuid);
         if (uuid == null) uuid = parseUuid(data.optString("uuid", null));
         if (uuid == null) {
             uuid = UUID.nameUUIDFromBytes(("OfflinePlayer:" + username).getBytes(StandardCharsets.UTF_8));

@@ -7,6 +7,7 @@ import io.github.touchfalls.authsecured.infrastructure.database.EasyAuthImporter
 import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier;
 import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Channel;
 import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Status;
+import io.github.touchfalls.authsecured.util.FailureDiagnostics;
 import io.github.touchfalls.authsecured.util.UsernameNormalizer;
 
 import java.time.ZoneId;
@@ -203,7 +204,8 @@ public final class AdminOperations {
                                     "invalid", Integer.toString(result.skippedInvalid()))));
                 })
                 .exceptionally(error -> {
-                    container.getPlatform().getLogger().warning("EasyAuth import failed. File details are hidden.");
+                    container.getPlatform().getLogger().warning("EasyAuth import failed ("
+                            + FailureDiagnostics.causeTypes(error) + "). File details are hidden.");
                     return List.of(message("messages.admin-import-failed",
                             "&cEasyAuth import failed. Check the file path and server log."));
                 });

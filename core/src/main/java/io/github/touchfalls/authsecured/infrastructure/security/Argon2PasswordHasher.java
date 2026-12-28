@@ -68,8 +68,29 @@ public final class Argon2PasswordHasher implements PasswordHasher {
         return false;
     }
 
+    private record ParsedArgon2(int type, int memoryKib, int iterations, int parallelism,
+                                byte[] salt, byte[] expectedHash) {}
+
     private boolean verifyArgon2(char[] password, String encodedHash) {
-        if (encodedHash.length() > 512) return malformed("excessive length");
+        ParsedArgon2 parsed = parseArgon2(encodedHash, logger);
+        if (parsed == null) return false;
+        byte[] computedHash = generateArgon2Hash(parsed.type(), password, parsed.salt(),
+                parsed.memoryKib(), parsed.iterations(), parsed.parallelism(), parsed.expectedHash().length);
+        try {
+            return MessageDigest.isEqual(computedHash, parsed.expectedHash());
+        } finally {
+            Arrays.fill(computedHash, (byte) 0);
+        }
+    }
+
+    /** True when the hash can be verified by this hasher (Argon2id, legacy Argon2i or BCrypt). */
+    public static boolean isSupportedHash(String encodedHash) {
+        if (encodedHash == null) return false;
+        return isSupportedBcrypt(encodedHash) || parseArgon2(encodedHash, null) != null;
+    }
+
+    private static ParsedArgon2 parseArgon2(String encodedHash, PlatformLogger logger) {
+        if (encodedHash.length() > 512) return malformed(logger, "excessive length");
         try {
             String[] parts = encodedHash.split("\\$", -1);
             int type = switch (parts.length == 6 ? parts[1] : "") {
@@ -77,68 +98,32 @@ public final class Argon2PasswordHasher implements PasswordHasher {
                 case "argon2i" -> Argon2Parameters.ARGON2_i;
                 default -> -1;
             };
-            if (type < 0 || !parts[2].equals("v=19")) return malformed("invalid format or version");
+            if (type < 0 || !parts[2].equals("v=19")) return malformed(logger, "invalid format or version");
 
             String[] params = parts[3].split(",");
             if (params.length != 3 || !params[0].startsWith("m=")
                     || !params[1].startsWith("t=") || !params[2].startsWith("p=")) {
-                return malformed("invalid cost format");
+                return malformed(logger, "invalid cost format");
             }
             int m = Integer.parseInt(params[0].substring(2));
             int t = Integer.parseInt(params[1].substring(2));
             int p = Integer.parseInt(params[2].substring(2));
             if (m < 8 || m > 1_048_576 || t < 1 || t > 20 || p < 1 || p > 16) {
-                return malformed("cost outside supported bounds");
+                return malformed(logger, "cost outside supported bounds");
             }
             if (parts[4].length() > 88 || parts[5].length() > 88) {
-                return malformed("salt or hash length outside supported bounds");
+                return malformed(logger, "salt or hash length outside supported bounds");
             }
 
             Base64.Decoder decoder = Base64.getDecoder();
             byte[] salt = decoder.decode(parts[4]);
             byte[] expectedHash = decoder.decode(parts[5]);
             if (salt.length < 8 || salt.length > 64 || expectedHash.length < 16 || expectedHash.length > 64) {
-                return malformed("salt or hash length outside supported bounds");
+                return malformed(logger, "salt or hash length outside supported bounds");
             }
-
-            byte[] computedHash = generateArgon2Hash(type, password, salt, m, t, p, expectedHash.length);
-            try {
-                return MessageDigest.isEqual(computedHash, expectedHash);
-            } finally {
-                Arrays.fill(computedHash, (byte) 0);
-            }
+            return new ParsedArgon2(type, m, t, p, salt, expectedHash);
         } catch (IllegalArgumentException exception) {
-            return malformed("invalid encoding or numeric cost");
-        }
-    }
-
-    /** True when the hash can be verified by this hasher (Argon2id, legacy Argon2i or BCrypt). */
-    public static boolean isSupportedHash(String encodedHash) {
-        if (encodedHash == null) return false;
-        if (isSupportedBcrypt(encodedHash)) return true;
-        if (encodedHash.length() > 512) return false;
-        String[] parts = encodedHash.split("\\$", -1);
-        if (parts.length != 6 || (!parts[1].equals("argon2id") && !parts[1].equals("argon2i"))
-                || !parts[2].equals("v=19")) {
-            return false;
-        }
-        String[] params = parts[3].split(",");
-        if (params.length != 3 || !params[0].startsWith("m=")
-                || !params[1].startsWith("t=") || !params[2].startsWith("p=")) {
-            return false;
-        }
-        try {
-            int m = Integer.parseInt(params[0].substring(2));
-            int t = Integer.parseInt(params[1].substring(2));
-            int p = Integer.parseInt(params[2].substring(2));
-            if (m < 8 || m > 1_048_576 || t < 1 || t > 20 || p < 1 || p > 16) return false;
-            if (parts[4].length() > 88 || parts[5].length() > 88) return false;
-            Base64.Decoder decoder = Base64.getDecoder();
-            int saltLen = decoder.decode(parts[4]).length;
-            int hashLen = decoder.decode(parts[5]).length;
-            return saltLen >= 8 && saltLen <= 64 && hashLen >= 16 && hashLen <= 64;
-        } catch (IllegalArgumentException exception) {
-            return false;
+            return malformed(logger, "invalid encoding or numeric cost");
         }
     }
 
@@ -157,17 +142,21 @@ public final class Argon2PasswordHasher implements PasswordHasher {
      */
     @Override
     public boolean needsRehash(String encodedHash) {
-        if (!isSupportedHash(encodedHash)) return false;
-        if (!encodedHash.startsWith("$argon2id$")) return true;
-        String[] parts = encodedHash.split("\\$", -1);
-        if (!parts[3].equals("m=" + memoryKib + ",t=" + iterations + ",p=" + parallelism)) return true;
-        Base64.Decoder decoder = Base64.getDecoder();
-        return decoder.decode(parts[4]).length != saltLength || decoder.decode(parts[5]).length != hashLength;
+        if (encodedHash == null) return false;
+        if (isSupportedBcrypt(encodedHash)) return true;
+        ParsedArgon2 parsed = parseArgon2(encodedHash, null);
+        if (parsed == null) return false;
+        return parsed.type() != Argon2Parameters.ARGON2_id
+                || parsed.memoryKib() != memoryKib
+                || parsed.iterations() != iterations
+                || parsed.parallelism() != parallelism
+                || parsed.salt().length != saltLength
+                || parsed.expectedHash().length != hashLength;
     }
 
-    private boolean malformed(String reason) {
+    private static ParsedArgon2 malformed(PlatformLogger logger, String reason) {
         if (logger != null) logger.warning("Stored Argon2 hash rejected: " + reason + ". Hash details are hidden.");
-        return false;
+        return null;
     }
 
     @Override

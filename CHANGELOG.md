@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.4.0] - 2026-12-28
+
+### Added
+
+- Optional `fabric-permissions-api` (LuckPerms) permission checks for Fabric `/authadmin`
+  subcommands, with automatic fallback to `admin.fabric-permission-levels`.
+- EasyAuth SQLite migration via `/authadmin import easyauth <sqlite-file>` (preserving
+  `forced_uuid`, existing accounts untouched).
+- Transparent verification of migrated Argon2i and BCrypt password hashes with background
+  rehash to Argon2id on successful login.
+- Minecraft `26.4` and `26.4.1` support (Gradle `9.9.0`, Fabric Loom `1.20.2`, Fabric Loader `0.20.1`).
+- CurseForge upload automation (`scripts/publish_curseforge.py`) and Fabric + Velocity
+  (`FabricProxy-Lite`) deployment documentation.
+
+### Changed
+
+- Unified all Fabric `26.x` releases (`26.1`–`26.4.1`) into one `authsecured-fabric-1.4.0+mc26.x.jar`
+  via `AuthSecuredMixinPlugin`; trimmed Fabric releases to `1.21.1`, `1.21.11`, and `26.x`.
+- Parallelized the GitHub Actions Release workflow across Paper and Fabric matrix jobs.
+
 ## [1.3.2] - 2026-12-26
 
 ### Added

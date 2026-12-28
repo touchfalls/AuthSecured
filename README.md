@@ -153,8 +153,7 @@ authentication fails closed if Redis becomes unavailable.
 
 ## Configuration and deployment
 
-Back up the database before upgrading to 1.3.2. The plugin migrates SQLite and PostgreSQL to
-schema V6. The database executor queues up to 64 pending tasks per worker and rejects new work
+Back up the database before upgrading to 1.4.0. The plugin uses SQLite and PostgreSQL schema V6. The database executor queues up to 64 pending tasks per worker and rejects new work
 during overload. Before recording the next password or authenticator failure, the stored account
 counter drops by one per full quiet window (`security.rate-limit.login.per-account.window-seconds`,
 600 seconds by default). Timed locks keep their configured duration.

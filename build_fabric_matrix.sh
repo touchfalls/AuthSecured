@@ -60,4 +60,10 @@ if [ "$matrix_started" = false ]; then
 fi
 
 echo "Fabric matrix build completed:"
-ls -lh "$OUTPUT_DIR"/authsecured-fabric-*.jar
+shopt -s nullglob
+built=("$OUTPUT_DIR"/authsecured-fabric-*.jar)
+if [ "${#built[@]}" -gt 0 ]; then
+    ls -lh "${built[@]}"
+else
+    echo "(No JAR copied in this partial run; authsecured-fabric-$PROJECT_VERSION+mc26.x.jar is copied on 26.1.)"
+fi
