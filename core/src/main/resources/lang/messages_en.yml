@@ -87,6 +87,7 @@ messages:
   admin-import-next-identity: "&7- EasyAuth does not transfer TOTP or passkeys. Ask players to set up 2FA again and verify that their UUIDs match before removing EasyAuth."
   admin-import-next-doctor: "&7- Run /authadmin doctor to verify your configuration (especially behind Velocity)."
   admin-import-failed: "&cEasyAuth import failed. Check the file path and server log."
+  admin-import-player-blocked: "&cRun this command from the server console. In-game players cannot import files from disk."
   admin-state-enabled: "enabled"
   admin-state-disabled: "disabled"
   admin-state-online: "online"

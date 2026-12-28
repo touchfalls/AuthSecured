@@ -87,6 +87,7 @@ messages:
   admin-import-next-identity: "&7- TOTP y las claves de acceso no se transfieren. Pide a los jugadores que vuelvan a configurar 2FA. Comprueba los UUID antes de eliminar EasyAuth."
   admin-import-next-doctor: "&7- Ejecuta /authadmin doctor para comprobar la configuración (especialmente detrás de Velocity)."
   admin-import-failed: "&cError al importar desde EasyAuth. Revisa la ruta del archivo y el registro del servidor."
+  admin-import-player-blocked: "&cEjecuta este comando desde la consola del servidor. Los jugadores no pueden importar archivos desde el disco."
   admin-state-enabled: "activado"
   admin-state-disabled: "desactivado"
   admin-state-online: "disponible"

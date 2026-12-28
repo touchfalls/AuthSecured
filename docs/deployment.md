@@ -80,7 +80,7 @@ enabled that session stays valid however long the player has been online, and
    A matching name alone cannot authorize a different UUID. If UUIDs differ,
    correct the forwarding or identity configuration before importing.
 3. Start AuthSecured and run `/authadmin import easyauth <path-to-easyauth.db>`
-   (requires `authsecured.admin.import` or Fabric level 4 / console).
+   from the **server console** (the file must be inside the server directory).
 4. Existing AuthSecured accounts are skipped and never overwritten. Imported
    Argon2id, Argon2i, and BCrypt hashes work immediately; legacy Argon2i and
    BCrypt hashes are automatically upgraded to AuthSecured's Argon2id settings

@@ -65,6 +65,7 @@ class AuthAdminCommandTest {
         when(platform.getLogger()).thenReturn(logger);
         when(config.getMessage(eq("messages.no-permission"), anyString())).thenReturn("permission denied");
         when(config.getMessage(eq("messages.admin-import-failed"), anyString())).thenReturn("import failed");
+        when(config.getMessage(eq("messages.admin-import-player-blocked"), anyString())).thenReturn("console only");
 
         CommandSender sender = mock(CommandSender.class);
         when(sender.hasPermission("authsecured.admin.status")).thenReturn(true);
@@ -72,7 +73,7 @@ class AuthAdminCommandTest {
         doAnswer(call -> {
             call.<Runnable>getArgument(1).run();
             return null;
-        }).when(scheduler).schedule(eq(sender), any());
+        }).when(scheduler).schedule(any(CommandSender.class), any());
         AuthAdminCommand command = new AuthAdminCommand(container, null, scheduler);
 
         command.onCommand(sender, null, "authadmin", new String[]{"import", "easyauth", "missing dir", "easyauth.db"});
@@ -83,6 +84,12 @@ class AuthAdminCommandTest {
         assertEquals(List.of("easyauth"), command.onTabComplete(sender, null, "authadmin", new String[]{"import", ""}));
         command.onCommand(sender, null, "authadmin", new String[]{"import", "easyauth", "missing dir", "easyauth.db"});
         verify(sender).sendMessage("import failed");
-        verify(logger).warning(contains("IllegalArgumentException"));
+        verify(logger).warning(contains("NoSuchFileException"));
+
+        org.bukkit.entity.Player player = mock(org.bukkit.entity.Player.class);
+        when(player.hasPermission("authsecured.admin.import")).thenReturn(true);
+        when(player.getUniqueId()).thenReturn(java.util.UUID.randomUUID());
+        command.onCommand(player, null, "authadmin", new String[]{"import", "easyauth", "easyauth.db"});
+        verify(player).sendMessage("console only");
     }
 }

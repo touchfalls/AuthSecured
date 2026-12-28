@@ -183,14 +183,20 @@ public final class AdminOperations {
     }
 
     public CompletableFuture<List<String>> importEasyAuth(String rawPath, UUID actor) {
+        if (actor != null) {
+            return CompletableFuture.completedFuture(List.of(message("messages.admin-import-player-blocked",
+                    "&cRun this command from the server console. In-game players cannot import files from disk.")));
+        }
         if (rawPath == null || rawPath.isBlank()) {
             return CompletableFuture.completedFuture(List.of(message("messages.admin-import-usage",
                     "&e/authadmin import easyauth <sqlite-file>")));
         }
         java.nio.file.Path source;
         try {
-            source = java.nio.file.Path.of(rawPath.strip());
-        } catch (java.nio.file.InvalidPathException invalid) {
+            source = resolveImportPath(rawPath.strip());
+        } catch (java.io.IOException | IllegalArgumentException invalid) {
+            container.getPlatform().getLogger().warning("EasyAuth import failed ("
+                    + FailureDiagnostics.causeTypes(invalid) + "). File details are hidden.");
             return CompletableFuture.completedFuture(List.of(message("messages.admin-import-failed",
                     "&cEasyAuth import failed. Check the file path and server log.")));
         }
@@ -218,6 +224,19 @@ public final class AdminOperations {
                     return List.of(message("messages.admin-import-failed",
                             "&cEasyAuth import failed. Check the file path and server log."));
                 });
+    }
+
+    /** Resolves symlinks and rejects files outside the server working directory (or data folder). */
+    private java.nio.file.Path resolveImportPath(String pathText) throws java.io.IOException {
+        java.nio.file.Path serverRoot = java.nio.file.Path.of("").toRealPath();
+        java.io.File folder = container.getPlatform().getDataFolder();
+        java.nio.file.Path dataRoot = folder != null && java.nio.file.Files.exists(folder.toPath())
+                ? folder.toPath().toRealPath() : null;
+        java.nio.file.Path real = serverRoot.resolve(pathText).toRealPath();
+        if (real.startsWith(serverRoot) || (dataRoot != null && real.startsWith(dataRoot))) {
+            return real;
+        }
+        throw new IllegalArgumentException("Import path must stay inside the server directory");
     }
 
     private String notificationMessage(Channel channel, Status status, int httpStatus) {
