@@ -114,6 +114,26 @@ class LoginAuditIntegrationTest {
     }
 
     @Test
+    void sessionRestoreReportsAndClearsFailedLoginAttemptsOnce() throws Exception {
+        try (var container = start()) {
+            var auth = container.getAuthService();
+            var uuid = UUID.randomUUID();
+            byte[] ip = {1};
+            assertEquals(SUCCESS, auth.register(uuid, "Steve", "SafeExample42".toCharArray(), ip).join());
+            assertEquals(SUCCESS, auth.login(uuid, "Steve", "SafeExample42".toCharArray(), ip).join());
+            assertEquals(INVALID_PASSWORD, auth.login(uuid, "Steve", "wrong".toCharArray(), ip).join());
+
+            var firstRestore = auth.restoreSessionWithDetails(uuid, "Steve", ip).join();
+            assertEquals(SUCCESS, firstRestore.result());
+            assertEquals(1, firstRestore.failedAttempts());
+
+            var secondRestore = auth.restoreSessionWithDetails(uuid, "Steve", ip).join();
+            assertEquals(SUCCESS, secondRestore.result());
+            assertEquals(0, secondRestore.failedAttempts());
+        }
+    }
+
+    @Test
     void adminInfoReportsAccountDetailsWithoutLeakingSecrets() throws Exception {
         try (var container = start()) {
             var auth = container.getAuthService();
