@@ -11,6 +11,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -59,23 +60,16 @@ public class LocalizationManager {
         Yaml yaml = new Yaml(new SafeConstructor(new LoaderOptions()));
         Map<String, Map<String, Object>> fileMessages = new LinkedHashMap<>();
         Map<String, Map<String, Object>> bundledMessages = new LinkedHashMap<>();
+        Set<String> languagesToLoad = new LinkedHashSet<>(SUPPORTED_LANGUAGES);
+        languagesToLoad.add(defaultLanguage);
 
-        for (String language : SUPPORTED_LANGUAGES) {
+        for (String language : languagesToLoad) {
             bundledMessages.put(language, loadBundledMessages(yaml, "lang/messages_" + language + ".yml"));
             File file = new File(langDir, "messages_" + language + ".yml");
             if (language.equals(defaultLanguage) && !file.exists()) {
                 file = new File(dataFolder, "messages.yml");
             }
             fileMessages.put(language, loadFileMessages(yaml, file, "en".equals(language)));
-        }
-
-        if (!SUPPORTED_LANGUAGE_SET.contains(defaultLanguage)) {
-            bundledMessages.put(defaultLanguage, loadBundledMessages(yaml, "lang/messages_" + defaultLanguage + ".yml"));
-            File file = new File(langDir, "messages_" + defaultLanguage + ".yml");
-            if (!file.exists()) {
-                file = new File(dataFolder, "messages.yml");
-            }
-            fileMessages.put(defaultLanguage, loadFileMessages(yaml, file, false));
         }
 
         this.snapshot = new Snapshot(
@@ -109,7 +103,7 @@ public class LocalizationManager {
                                       Map<String, String> placeholders) {
         Snapshot current = this.snapshot;
         String target = resolveLanguage(current, clientLocale);
-        Object val = lookupLanguage(current, target, path);
+        String val = lookupLanguage(current, target, path);
         if (val == null && !target.equals(current.defaultLanguage())) {
             val = lookupLanguage(current, current.defaultLanguage(), path);
         }
@@ -117,7 +111,7 @@ public class LocalizationManager {
             val = lookupLanguage(current, "en", path);
         }
 
-        String rawStr = colorize(val instanceof String s ? s : defaultValue);
+        String rawStr = colorize(val != null ? val : defaultValue);
 
         if (placeholders != null && !placeholders.isEmpty()) {
             for (Map.Entry<String, String> entry : placeholders.entrySet()) {
@@ -172,12 +166,13 @@ public class LocalizationManager {
         return -1;
     }
 
-    private Object lookupLanguage(Snapshot current, String language, String path) {
+    private String lookupLanguage(Snapshot current, String language, String path) {
         Object val = getNestedValue(current.fileMessages().get(language), path);
-        if (val == null) {
-            val = getNestedValue(current.bundledMessages().get(language), path);
+        if (val instanceof String s) {
+            return s;
         }
-        return val;
+        Object bundled = getNestedValue(current.bundledMessages().get(language), path);
+        return bundled instanceof String s ? s : null;
     }
 
     public String getCurrentLanguage() {

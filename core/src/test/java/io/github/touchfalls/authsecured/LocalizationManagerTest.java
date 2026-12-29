@@ -181,6 +181,19 @@ class LocalizationManagerTest {
     }
 
     @Test
+    void nonStringYamlValueFallsBackToBundledTranslation() throws Exception {
+        File russianFile = new File(tempFolder, "lang/messages_ru.yml");
+        // In YAML 1.1 (SnakeYAML), unquoted 'no' parses as Boolean.FALSE and 123 as Integer.
+        Files.writeString(russianFile.toPath(),
+                "messages:\n  admin-info-lock-none: no\n  login-success: 123\n");
+
+        localizationManager.init("ru", true);
+
+        assertEquals("нет", localizationManager.getMessageForLocale("ru_ru", "messages.admin-info-lock-none"));
+        assertTrue(localizationManager.getMessageForLocale("ru_ru", "messages.login-success").contains("успешно"));
+    }
+
+    @Test
     void invalidExistingLanguageFileUsesBundledTranslationForThatLanguage() throws Exception {
         File russianFile = new File(tempFolder, "lang/messages_ru.yml");
         Files.writeString(russianFile.toPath(), "messages: [\n");
