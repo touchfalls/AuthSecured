@@ -13,7 +13,7 @@ public class Session {
     private final String serverId;
     private final Instant createdAt;
     private final Instant expiresAt;
-    private Instant revokedAt;
+    private final Instant revokedAt;
 
     public Session(UUID id, Long accountId, UUID playerUuid, byte[] tokenHash, String serverId,
                    Instant createdAt, Instant expiresAt, Instant revokedAt) {
@@ -54,10 +54,6 @@ public class Session {
     /** Copy of this session with a different expiry. */
     public Session withExpiresAt(Instant newExpiresAt) {
         return new Session(id, accountId, playerUuid, tokenHash, serverId, createdAt, newExpiresAt, revokedAt);
-    }
-
-    public void revoke(Instant currentTime) {
-        this.revokedAt = currentTime;
     }
 
     public UUID getId() { return id; }

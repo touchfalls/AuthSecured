@@ -17,8 +17,7 @@ import io.github.touchfalls.authsecured.infrastructure.database.DatabaseSessionR
 import io.github.touchfalls.authsecured.infrastructure.database.DatabaseTotpRepository;
 import io.github.touchfalls.authsecured.infrastructure.security.TotpService;
 import io.github.touchfalls.authsecured.ports.TotpRepository;
-import io.github.touchfalls.authsecured.infrastructure.database.PostgresAccountRepository;
-import io.github.touchfalls.authsecured.infrastructure.database.SqliteAccountRepository;
+import io.github.touchfalls.authsecured.infrastructure.database.DatabaseAccountRepository;
 import io.github.touchfalls.authsecured.infrastructure.redis.MemoryRateLimitStore;
 import io.github.touchfalls.authsecured.infrastructure.redis.RedisRateLimitStore;
 import io.github.touchfalls.authsecured.infrastructure.security.Argon2PasswordHasher;
@@ -38,7 +37,9 @@ import java.io.File;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Builds the platform-neutral authentication graph shared by Paper and Fabric.
@@ -102,9 +103,7 @@ public final class DependencyContainer implements AutoCloseable {
                 password, sqliteFile, poolSize, sslMode);
 
         boolean postgres = databaseManager.isPostgres();
-        this.accountRepository = postgres
-                ? new PostgresAccountRepository(databaseManager.getDataSource(), databaseManager.getDbExecutor())
-                : new SqliteAccountRepository(databaseManager.getDataSource(), databaseManager.getDbExecutor());
+        this.accountRepository = new DatabaseAccountRepository(databaseManager);
         SessionRepository sessionRepository = new DatabaseSessionRepository(
                 databaseManager.getDataSource(), databaseManager.getDbExecutor(), postgres);
         AuditRepository auditRepository = new DatabaseAuditRepository(
@@ -155,7 +154,6 @@ public final class DependencyContainer implements AutoCloseable {
                 sessionTimeoutSeconds,
                 configManager.getBoolean("session.verify-ip", true));
         this.sessionService.setExtendWhileOnline(configManager.getBoolean("session.extend-while-online", false));
-        this.sessionService.initialize().join();
 
         this.securityService = new SecurityService(
                 auditRepository, configManager.getBoolean("logging.audit.enabled", true), logger);
@@ -164,8 +162,6 @@ public final class DependencyContainer implements AutoCloseable {
                 configManager.getInt("logging.audit.retention-days", 30, 1, 3_650),
                 () -> platform.getRestrictionAdapter().getAuthenticatedPlayers());
         this.securityNotifier = createSecurityNotifier(logger);
-        RegistrationService registrationService = new RegistrationService(
-                accountRepository, passwordService, rateLimitService, securityService, logger);
         LoginService loginService = new LoginService(
                 accountRepository,
                 passwordService,
@@ -176,6 +172,8 @@ public final class DependencyContainer implements AutoCloseable {
                 accountLockSeconds,
                 securityNotifier, logger);
 
+        RegistrationService registrationService = new RegistrationService(
+                accountRepository, passwordService, rateLimitService, securityService, logger, loginService);
         this.authenticationTimeoutService = new AuthenticationTimeoutService(
                 configManager.getBoolean("auth-timeout.enabled", true),
                 configManager.getInt("auth-timeout.timeout-seconds", 60, 5, 3_600));
@@ -223,7 +221,8 @@ public final class DependencyContainer implements AutoCloseable {
                 }
             }
             this.rateLimitBackend = "redis";
-            this.redisExecutor = Executors.newFixedThreadPool(2, runnable -> {
+            this.redisExecutor = new ThreadPoolExecutor(2, 2, 0, TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(128), runnable -> {
                 Thread thread = new Thread(runnable, "authsecured-redis");
                 thread.setDaemon(true);
                 return thread;

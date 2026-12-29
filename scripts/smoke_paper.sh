@@ -33,31 +33,7 @@ if [ -z "$download_url" ]; then
     exit 1
 fi
 
-dir=$(mktemp -d)
-server_pid=""
-terminate_server() {
-    local pid="$1"
-    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
-        return 0
-    fi
-    kill "$pid" 2>/dev/null || true
-    for _ in $(seq 1 5); do
-        if ! kill -0 "$pid" 2>/dev/null; then
-            return 0
-        fi
-        sleep 1
-    done
-    kill -9 "$pid" 2>/dev/null || true
-}
-cleanup() {
-    if [ -n "$server_pid" ]; then
-        terminate_server "$server_pid"
-        wait "$server_pid" 2>/dev/null || true
-    fi
-    rm -rf "$dir"
-}
-trap cleanup EXIT
-
+source "$(dirname "$0")/smoke_common.sh"
 mkdir "$dir/plugins"
 cp "$plugin_jar" "$dir/plugins/"
 cd "$dir"
@@ -66,48 +42,6 @@ printf 'eula=%s\n' "$MINECRAFT_EULA" > eula.txt
 printf 'server-ip=127.0.0.1\nserver-port=0\nonline-mode=false\nview-distance=3\nsimulation-distance=3\nallow-nether=false\ngenerate-structures=false\nlevel-type=minecraft\\:flat\nspawn-monsters=false\nspawn-animals=false\n' > server.properties
 printf 'settings:\n  allow-end: false\n' > bukkit.yml
 
-mkfifo stdin.fifo
-exec 3<> stdin.fifo
-: > startup.log
-java -Xmx1G -jar paper.jar --nogui < stdin.fifo > startup.log 2>&1 &
-server_pid=$!
-
-started=false
-for _ in $(seq 1 180); do
-    if grep -Fq 'Done (' startup.log; then
-        started=true
-        break
-    fi
-    if ! kill -0 "$server_pid" 2>/dev/null; then
-        break
-    fi
-    sleep 1
-done
-
-if [ "$started" = true ]; then
-    printf 'authadmin session gettimeout\n' >&3
-    for _ in $(seq 1 15); do
-        if grep -Fq 'Current session timeout' startup.log; then
-            break
-        fi
-        sleep 1
-    done
-    printf 'stop\n' >&3
-    for _ in $(seq 1 30); do
-        if ! kill -0 "$server_pid" 2>/dev/null; then
-            break
-        fi
-        sleep 1
-    done
-fi
-exec 3>&-
-
-terminate_server "$server_pid"
-wait "$server_pid" || true
-server_pid=""
-
-cat startup.log
+run_smoke_server paper.jar --nogui
 grep -Fq 'AuthSecured plugin successfully enabled!' startup.log
-grep -Fq 'Done (' startup.log
-grep -Fq 'Current session timeout' startup.log
 grep -Fq 'AuthSecured plugin disabled.' startup.log

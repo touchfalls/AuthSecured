@@ -23,7 +23,6 @@ class ConfigManagerTest {
         @Override public void info(String message) {}
         @Override public void warning(String message) {}
         @Override public void severe(String message) {}
-        @Override public void severe(String message, Throwable throwable) {}
     };
 
     @BeforeEach
@@ -150,5 +149,15 @@ class ConfigManagerTest {
         Files.writeString(configFile.toPath(), "language: ru\nauto-detect-language: 'yes'\n");
         assertFalse(configManager.loadConfigurations());
         assertFalse(configManager.getLocalizationManager().isAutoDetectLanguage());
+    }
+
+    @Test
+    void rejectsNonIntegerPermissionLevels() throws Exception {
+        for (String level : List.of(".nan", ".inf", "0.5", "18446744073709551616")) {
+            Files.writeString(tempFolder.toPath().resolve("config.yml"),
+                    "admin:\n  fabric-permission-levels:\n    unregister: " + level);
+            assertFalse(configManager.loadConfigurations(), level);
+            assertTrue(configManager.getInt("admin.fabric-permission-levels.unregister", 4) > 0);
+        }
     }
 }

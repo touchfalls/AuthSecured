@@ -35,7 +35,6 @@ class WebhookSecurityNotifierTest {
         @Override public void info(String message) { }
         @Override public void warning(String message) { }
         @Override public void severe(String message) { }
-        @Override public void severe(String message, Throwable throwable) { }
     };
 
     @Test
@@ -195,25 +194,12 @@ class WebhookSecurityNotifierTest {
     }
 
     @Test
-    void floodingWithFakeNamesEvictsTheOldestEntryInsteadOfSilencingNewOnes() throws Exception {
+    void distinctNamesShareOneGlobalAlertBudget() throws Exception {
         HttpClient client = mock(HttpClient.class);
         when(client.sendAsync(any(), any())).thenAnswer(call -> response(200, ""));
         WebhookSecurityNotifier notifier = notifier(WEBHOOK, "", client, LOGGER);
-        java.lang.reflect.Field field = WebhookSecurityNotifier.class.getDeclaredField("lastNotification");
-        field.setAccessible(true);
-        @SuppressWarnings("unchecked")
-        java.util.Map<String, ?> cooldowns = (java.util.Map<String, ?>) field.get(notifier);
-
-        // Fill past capacity with distinct fake names, as an attacker rotating names would.
-        for (int i = 0; i < 10_001; i++) {
-            notifier.loginFailure("attacker" + i, "INVALID_PASSWORD");
-        }
-        assertEquals(10_000, cooldowns.size(), "the map must stay bounded");
-
-        // A brand-new, legitimate name must still be tracked, not silently dropped.
-        notifier.loginFailure("RealPlayer", "INVALID_PASSWORD");
-        assertEquals(10_000, cooldowns.size());
-        assertTrue(cooldowns.containsKey("login failure:realplayer"));
+        for (int i = 0; i < 100; i++) notifier.loginFailure("attacker" + i, "INVALID_PASSWORD");
+        verify(client, times(10)).sendAsync(any(), any());
     }
 
     private static WebhookSecurityNotifier notifier(String webhook, String token, HttpClient client,

@@ -1,4 +1,4 @@
-package io.github.touchfalls.authsecured.paper.logging;
+package io.github.touchfalls.authsecured.logging;
 
 import java.util.Locale;
 import io.github.touchfalls.authsecured.util.SecretRedactor;
@@ -11,7 +11,7 @@ final class SensitiveCommandLogMatcher {
     static boolean isSensitiveCommand(String rawCommand) {
         if (rawCommand == null) return false;
         String command = rawCommand.stripLeading();
-        if (command.startsWith("/")) command = command.substring(1);
+        if (command.startsWith("/")) command = command.substring(1).stripLeading();
         int end = 0;
         while (end < command.length() && !Character.isWhitespace(command.charAt(end))) end++;
         if (end == 0) return false;
@@ -32,6 +32,7 @@ final class SensitiveCommandLogMatcher {
             if (slash > 0 && !Character.isWhitespace(line.charAt(slash - 1))
                     && "\"'([<{".indexOf(line.charAt(slash - 1)) < 0) continue;
             int end = slash + 1;
+            while (end < line.length() && Character.isWhitespace(line.charAt(end))) end++;
             while (end < line.length() && !Character.isWhitespace(line.charAt(end))) end++;
             if (!isSensitiveCommand(line.substring(slash, end))) continue;
             if (!line.substring(end).isBlank()) return true;

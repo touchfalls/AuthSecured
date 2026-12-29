@@ -29,7 +29,7 @@ public final class MaintenanceService implements AutoCloseable {
         thread.setDaemon(true);
         return thread;
     });
-    private final AtomicLong nextRunMillis = new AtomicLong();
+    private volatile long lastRunMillis = -1;
     private final AtomicBoolean running = new AtomicBoolean();
     private final AtomicLong nextSessionRefreshMillis = new AtomicLong();
     private volatile long scheduledTimeoutSeconds;
@@ -67,10 +67,11 @@ public final class MaintenanceService implements AutoCloseable {
 
     public CompletableFuture<Void> runIfDue(long nowMillis) {
         refreshSessionsIfDue(nowMillis);
-        if (closed.get() || nowMillis < nextRunMillis.get() || !running.compareAndSet(false, true)) {
+        if (closed.get() || (lastRunMillis >= 0 && nowMillis - lastRunMillis < intervalSeconds * 1_000L)
+                || !running.compareAndSet(false, true)) {
             return CompletableFuture.completedFuture(null);
         }
-        nextRunMillis.set(nowMillis + intervalSeconds * 1_000L);
+        lastRunMillis = nowMillis;
         int days = retentionDays;
         return CompletableFuture.runAsync(() -> {
             sessions.cleanupExpiredSessions().join();

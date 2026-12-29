@@ -9,7 +9,7 @@ import io.github.touchfalls.authsecured.infrastructure.database.DatabaseAuditRep
 import io.github.touchfalls.authsecured.infrastructure.database.DatabaseManager;
 import io.github.touchfalls.authsecured.infrastructure.database.DatabaseSessionRepository;
 import io.github.touchfalls.authsecured.infrastructure.database.DatabaseTotpRepository;
-import io.github.touchfalls.authsecured.infrastructure.database.PostgresAccountRepository;
+import io.github.touchfalls.authsecured.infrastructure.database.DatabaseAccountRepository;
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import io.github.touchfalls.authsecured.ports.TotpRepository;
 import org.junit.jupiter.api.AfterAll;
@@ -34,7 +34,7 @@ class PostgresIntegrationTest {
 
     private static final List<String> warnings = new ArrayList<>();
     private static DatabaseManager database;
-    private static PostgresAccountRepository accounts;
+    private static DatabaseAccountRepository accounts;
 
     @BeforeAll
     static void migrate() {
@@ -42,12 +42,11 @@ class PostgresIntegrationTest {
             @Override public void info(String message) {}
             @Override public void warning(String message) { warnings.add(message); }
             @Override public void severe(String message) { warnings.add(message); }
-            @Override public void severe(String message, Throwable throwable) { warnings.add(message); }
-        };
+            };
         int port = Integer.parseInt(System.getenv().getOrDefault("AUTHSECURED_TEST_PG_PORT", "5432"));
         database = new DatabaseManager(logger, "postgresql", System.getenv("AUTHSECURED_TEST_PG_HOST"), port,
                 "authsecured", "authsecured", "authsecured", "", 4, "disable");
-        accounts = new PostgresAccountRepository(database.getDataSource(), database.getDbExecutor());
+        accounts = new DatabaseAccountRepository(database);
     }
 
     @AfterAll
@@ -160,7 +159,7 @@ class PostgresIntegrationTest {
                 "server", now, now.plusSeconds(600), null);
         sessions.save(older).join();
         sessions.save(newer).join();
-        assertEquals(account.getUuid(), sessions.findById(older.getId()).join().orElseThrow().getPlayerUuid());
+        assertEquals(account.getUuid(), sessions.findActiveByPlayerUuid(account.getUuid()).join().orElseThrow().getPlayerUuid());
 
         assertEquals(2, sessions.countActiveByPlayerUuid(account.getUuid()).join());
         assertEquals(older.getId(),
@@ -199,9 +198,9 @@ class PostgresIntegrationTest {
         TotpRepository totp = new DatabaseTotpRepository(database.getDataSource(), database.getDbExecutor(), true);
 
         totp.savePending(account.getId(), new byte[]{7, 7, 7}).join();
-        assertTrue(totp.enable(account.getId(), 100, List.of("a", "b")).join());
-        assertFalse(totp.useStep(account.getId(), 100).join(), "a used step cannot be used again");
-        assertTrue(totp.useStep(account.getId(), 101).join());
+        assertTrue(totp.enable(account.getId(), new byte[]{7, 7, 7}, 100, List.of("a", "b")).join());
+        assertFalse(totp.useStep(account.getId(), new byte[]{7, 7, 7}, 100).join(), "a used step cannot be used again");
+        assertTrue(totp.useStep(account.getId(), new byte[]{7, 7, 7}, 101).join());
         assertTrue(totp.consumeBackupCode(account.getId(), "a").join());
         assertFalse(totp.consumeBackupCode(account.getId(), "a").join());
 

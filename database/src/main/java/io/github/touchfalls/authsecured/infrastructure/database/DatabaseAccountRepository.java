@@ -14,14 +14,17 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 
-public class PostgresAccountRepository implements AccountRepository {
+public class DatabaseAccountRepository implements AccountRepository {
 
     private final DataSource dataSource;
     private final ExecutorService executor;
 
-    public PostgresAccountRepository(DataSource dataSource, ExecutorService executor) {
-        this.dataSource = dataSource;
-        this.executor = executor;
+    private final boolean postgres;
+
+    public DatabaseAccountRepository(DatabaseManager database) {
+        this.dataSource = database.getDataSource();
+        this.executor = database.getDbExecutor();
+        this.postgres = database.isPostgres();
     }
 
     @Override
@@ -32,7 +35,7 @@ public class PostgresAccountRepository implements AccountRepository {
                     "password_changed_at, password_change_required, temporary_password_expires_at FROM accounts WHERE uuid = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
-                stmt.setObject(1, uuid);
+                stmt.setObject(1, postgres ? uuid : uuid.toString());
                 try (ResultSet rs = stmt.executeQuery()) {
                     if (rs.next()) {
                         return Optional.of(mapResultSetToAccount(rs));
@@ -75,30 +78,26 @@ public class PostgresAccountRepository implements AccountRepository {
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
-                stmt.setObject(1, account.getUuid());
+                stmt.setObject(1, postgres ? account.getUuid() : account.getUuid().toString());
                 stmt.setString(2, account.getUsername());
                 stmt.setString(3, account.getUsernameNormalized());
                 stmt.setString(4, account.getPasswordHash());
                 stmt.setString(5, account.getStatus().name());
                 stmt.setInt(6, account.getFailedLoginAttempts());
-                stmt.setTimestamp(7, account.getLockedUntil() != null ? Timestamp.from(account.getLockedUntil()) : null);
-                stmt.setTimestamp(8, Timestamp.from(account.getCreatedAt()));
-                stmt.setTimestamp(9, Timestamp.from(account.getUpdatedAt()));
-                stmt.setTimestamp(10, account.getLastLoginAt() != null ? Timestamp.from(account.getLastLoginAt()) : null);
-                stmt.setTimestamp(11, Timestamp.from(account.getPasswordChangedAt()));
+                stmt.setObject(7, DatabaseTasks.timestamp(postgres, account.getLockedUntil()));
+                stmt.setObject(8, DatabaseTasks.timestamp(postgres, account.getCreatedAt()));
+                stmt.setObject(9, DatabaseTasks.timestamp(postgres, account.getUpdatedAt()));
+                stmt.setObject(10, DatabaseTasks.timestamp(postgres, account.getLastLoginAt()));
+                stmt.setObject(11, DatabaseTasks.timestamp(postgres, account.getPasswordChangedAt()));
                 stmt.setBoolean(12, account.isPasswordChangeRequiredFlag());
-                stmt.setTimestamp(13, account.getTemporaryPasswordExpiresAt() != null
-                        ? Timestamp.from(account.getTemporaryPasswordExpiresAt()) : null);
+                stmt.setObject(13, DatabaseTasks.timestamp(postgres, account.getTemporaryPasswordExpiresAt()));
                 stmt.setBytes(14, registrationIpHash);
 
-                // Every server sharing this database takes the same per-IP lock, held until commit.
-                // On an exception HikariCP rolls back and restores auto-commit when the connection returns.
-                conn.setAutoCommit(false);
-                lockIpHash(conn, registrationIpHash);
-                checkIpLimit(conn, registrationIpHash, maxAccountsPerIp);
-                try (ResultSet rs = stmt.executeQuery()) {
-                    conn.commit();
-                    if (rs.next()) {
+                return DatabaseTasks.transaction(conn, () -> {
+                    if (postgres) lockIpHash(conn, registrationIpHash);
+                    checkIpLimit(conn, registrationIpHash, maxAccountsPerIp);
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        if (!rs.next()) throw new SQLException("Missing generated account id");
                         long generatedId = rs.getLong(1);
                         return new Account(generatedId, account.getUuid(), account.getUsername(),
                                 account.getUsernameNormalized(), account.getPasswordHash(),
@@ -108,14 +107,13 @@ public class PostgresAccountRepository implements AccountRepository {
                                 account.getPasswordChangedAt(), account.isPasswordChangeRequiredFlag(),
                                 account.getTemporaryPasswordExpiresAt());
                     }
-                }
+                });
             } catch (SQLException e) {
                 if (isUniqueConstraintViolation(e)) {
                     throw new DuplicateAccountException("Account already exists", e);
                 }
                 throw new RuntimeException("Error saving account", e);
             }
-            return account;
         }, executor);
     }
 
@@ -126,10 +124,9 @@ public class PostgresAccountRepository implements AccountRepository {
                     + "password_change_required = FALSE, temporary_password_expires_at = NULL WHERE id = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
-                Timestamp nowTs = Timestamp.from(now);
                 stmt.setString(1, newPasswordHash);
-                stmt.setTimestamp(2, nowTs);
-                stmt.setTimestamp(3, nowTs);
+                stmt.setObject(2, DatabaseTasks.timestamp(postgres, now));
+                stmt.setObject(3, DatabaseTasks.timestamp(postgres, now));
                 stmt.setLong(4, accountId);
                 return stmt.executeUpdate() > 0;
             } catch (SQLException e) {
@@ -146,7 +143,7 @@ public class PostgresAccountRepository implements AccountRepository {
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
                 stmt.setString(1, newPasswordHash);
-                stmt.setTimestamp(2, Timestamp.from(now));
+                stmt.setObject(2, DatabaseTasks.timestamp(postgres, now));
                 stmt.setLong(3, accountId);
                 stmt.setString(4, expectedHash);
                 return stmt.executeUpdate() > 0;
@@ -163,7 +160,7 @@ public class PostgresAccountRepository implements AccountRepository {
                     + "failed_login_attempts = 0, last_failed_at_ms = NULL, updated_at = ? WHERE id = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
-                stmt.setTimestamp(1, Timestamp.from(now));
+                stmt.setObject(1, DatabaseTasks.timestamp(postgres, now));
                 stmt.setLong(2, accountId);
                 return stmt.executeUpdate() > 0;
             } catch (SQLException e) {
@@ -180,11 +177,10 @@ public class PostgresAccountRepository implements AccountRepository {
                     + "status = 'ACTIVE', locked_until = NULL, failed_login_attempts = 0, last_failed_at_ms = NULL WHERE id = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
-                Timestamp nowTs = Timestamp.from(now);
                 stmt.setString(1, passwordHash);
-                stmt.setTimestamp(2, Timestamp.from(expiresAt));
-                stmt.setTimestamp(3, nowTs);
-                stmt.setTimestamp(4, nowTs);
+                stmt.setObject(2, DatabaseTasks.timestamp(postgres, expiresAt));
+                stmt.setObject(3, DatabaseTasks.timestamp(postgres, now));
+                stmt.setObject(4, DatabaseTasks.timestamp(postgres, now));
                 stmt.setLong(5, accountId);
                 return stmt.executeUpdate() > 0;
             } catch (SQLException e) {
@@ -196,7 +192,7 @@ public class PostgresAccountRepository implements AccountRepository {
     @Override
     public CompletableFuture<Integer> incrementFailedAttemptsAtomic(Long accountId, int maxAttempts,
                                                                      long lockSeconds, long windowSeconds, Instant now) {
-        return DatabaseTasks.supplyAsync(() -> FailedAttempts.increment(dataSource, true, accountId,
+        return DatabaseTasks.supplyAsync(() -> FailedAttempts.increment(dataSource, postgres, accountId,
                 maxAttempts, lockSeconds, windowSeconds, now), executor);
     }
 
@@ -204,23 +200,23 @@ public class PostgresAccountRepository implements AccountRepository {
     public CompletableFuture<Optional<byte[]>> exchangeLastLoginIpHash(Long accountId, byte[] ipHash) {
         return DatabaseTasks.supplyAsync(() -> {
             try (Connection conn = dataSource.getConnection()) {
-                conn.setAutoCommit(false);
-                byte[] previous = null;
-                try (PreparedStatement select = conn.prepareStatement(
-                        "SELECT last_login_ip_hash FROM accounts WHERE id = ? FOR UPDATE")) {
-                    select.setLong(1, accountId);
-                    try (ResultSet rs = select.executeQuery()) {
-                        if (rs.next()) previous = rs.getBytes(1);
+                return DatabaseTasks.transaction(conn, () -> {
+                    byte[] previous = null;
+                    try (PreparedStatement select = conn.prepareStatement(
+                            "SELECT last_login_ip_hash FROM accounts WHERE id = ?" + (postgres ? " FOR UPDATE" : ""))) {
+                        select.setLong(1, accountId);
+                        try (ResultSet rs = select.executeQuery()) {
+                            if (rs.next()) previous = rs.getBytes(1);
+                        }
                     }
-                }
-                try (PreparedStatement update = conn.prepareStatement(
-                        "UPDATE accounts SET last_login_ip_hash = ? WHERE id = ?")) {
-                    update.setBytes(1, ipHash);
-                    update.setLong(2, accountId);
-                    update.executeUpdate();
-                }
-                conn.commit();
-                return Optional.ofNullable(previous);
+                    try (PreparedStatement update = conn.prepareStatement(
+                            "UPDATE accounts SET last_login_ip_hash = ? WHERE id = ?")) {
+                        update.setBytes(1, ipHash);
+                        update.setLong(2, accountId);
+                        update.executeUpdate();
+                    }
+                    return Optional.ofNullable(previous);
+                });
             } catch (SQLException e) {
                 throw new RuntimeException("Error recording the last login address", e);
             }
@@ -235,8 +231,8 @@ public class PostgresAccountRepository implements AccountRepository {
                     + "last_login_at = ?, updated_at = ? WHERE id = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
-                stmt.setTimestamp(1, Timestamp.from(now));
-                stmt.setTimestamp(2, Timestamp.from(now));
+                stmt.setObject(1, DatabaseTasks.timestamp(postgres, now));
+                stmt.setObject(2, DatabaseTasks.timestamp(postgres, now));
                 stmt.setLong(3, accountId);
                 return stmt.executeUpdate() > 0;
             } catch (SQLException e) {
@@ -251,7 +247,7 @@ public class PostgresAccountRepository implements AccountRepository {
             String sql = "DELETE FROM accounts WHERE uuid = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
-                stmt.setObject(1, uuid);
+                stmt.setObject(1, postgres ? uuid : uuid.toString());
                 return stmt.executeUpdate() > 0;
             } catch (SQLException e) {
                 throw new RuntimeException("Error deleting account", e);
@@ -278,27 +274,32 @@ public class PostgresAccountRepository implements AccountRepository {
 
     private Account mapResultSetToAccount(ResultSet rs) throws SQLException {
         Long id = rs.getLong("id");
-        UUID uuid = rs.getObject("uuid", UUID.class);
+        UUID uuid = UUID.fromString(rs.getString("uuid"));
         String username = rs.getString("username");
         String usernameNormalized = rs.getString("username_normalized");
         String passwordHash = rs.getString("password_hash");
         AccountStatus status = AccountStatus.valueOf(rs.getString("status"));
         int failedAttempts = rs.getInt("failed_login_attempts");
-        Timestamp lockedUntilTs = rs.getTimestamp("locked_until");
-        Instant lockedUntil = lockedUntilTs != null ? lockedUntilTs.toInstant() : null;
-        Instant createdAt = rs.getTimestamp("created_at").toInstant();
-        Instant updatedAt = rs.getTimestamp("updated_at").toInstant();
-        Timestamp lastLoginTs = rs.getTimestamp("last_login_at");
-        Instant lastLoginAt = lastLoginTs != null ? lastLoginTs.toInstant() : null;
-        Instant passwordChangedAt = rs.getTimestamp("password_changed_at").toInstant();
+        Instant lockedUntil = readTime(rs, "locked_until");
+        Instant createdAt = readTime(rs, "created_at");
+        Instant updatedAt = readTime(rs, "updated_at");
+        Instant lastLoginAt = readTime(rs, "last_login_at");
+        Instant passwordChangedAt = readTime(rs, "password_changed_at");
         boolean passwordChangeRequired = rs.getBoolean("password_change_required");
-        Timestamp temporaryPasswordExpiresAtTs = rs.getTimestamp("temporary_password_expires_at");
-        Instant temporaryPasswordExpiresAt = temporaryPasswordExpiresAtTs != null
-                ? temporaryPasswordExpiresAtTs.toInstant() : null;
+        Instant temporaryPasswordExpiresAt = readTime(rs, "temporary_password_expires_at");
 
         return new Account(id, uuid, username, usernameNormalized, passwordHash, status,
                 failedAttempts, lockedUntil, createdAt, updatedAt, lastLoginAt, passwordChangedAt,
                 passwordChangeRequired, temporaryPasswordExpiresAt);
+    }
+
+    private Instant readTime(ResultSet rs, String column) throws SQLException {
+        if (postgres) {
+            Timestamp timestamp = rs.getTimestamp(column);
+            return timestamp == null ? null : timestamp.toInstant();
+        }
+        String text = rs.getString(column);
+        return text == null ? null : Instant.parse(text);
     }
 
     private static void lockIpHash(Connection conn, byte[] ipHash) throws SQLException {
@@ -328,7 +329,7 @@ public class PostgresAccountRepository implements AccountRepository {
     private static boolean isUniqueConstraintViolation(SQLException exception) {
         SQLException current = exception;
         while (current != null) {
-            if ("23505".equals(current.getSQLState())) return true;
+            if ("23505".equals(current.getSQLState()) || current.getErrorCode() == 19) return true;
             current = current.getNextException();
         }
         return false;

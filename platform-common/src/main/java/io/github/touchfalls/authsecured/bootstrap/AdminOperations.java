@@ -1,5 +1,6 @@
 package io.github.touchfalls.authsecured.bootstrap;
 
+import static io.github.touchfalls.authsecured.application.SecurityService.quoteJson;
 import io.github.touchfalls.authsecured.application.TwoFactorService;
 import io.github.touchfalls.authsecured.domain.account.Account;
 import io.github.touchfalls.authsecured.domain.account.AccountStatus;
@@ -65,10 +66,10 @@ public final class AdminOperations {
 
     private void auditAdmin(UUID actor, String operation, Object result) {
         String value = result instanceof Number || result instanceof Boolean
-                ? result.toString() : org.json.JSONObject.quote(String.valueOf(result));
+                ? result.toString() : quoteJson(String.valueOf(result));
         container.getSecurityService().logSecurityEvent(null, SecurityEventType.ADMIN_ACTION, null,
-                "{\"actor\":" + org.json.JSONObject.quote(actor == null ? "console" : actor.toString())
-                        + ",\"operation\":" + org.json.JSONObject.quote(operation)
+                "{\"actor\":" + quoteJson(actor == null ? "console" : actor.toString())
+                        + ",\"operation\":" + quoteJson(operation)
                         + ",\"result\":" + value + "}");
     }
 

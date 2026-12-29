@@ -74,7 +74,6 @@ class RedisRateLimitStoreTest {
         @Override public void info(String message) {}
         @Override public void warning(String message) {}
         @Override public void severe(String message) {}
-        @Override public void severe(String message, Throwable throwable) {}
     };
 
     @BeforeEach
@@ -100,5 +99,16 @@ class RedisRateLimitStoreTest {
 
         rateLimitStore.reset(key).join();
         assertEquals(1, rateLimitStore.incrementAndGet(key, 60).join());
+    }
+
+    @Test
+    void requiredOutageRejectsRequestsAndBacksOff() {
+        JedisPool pool = org.mockito.Mockito.mock(JedisPool.class);
+        org.mockito.Mockito.when(pool.getResource()).thenThrow(new IllegalStateException("offline"));
+        RedisRateLimitStore store = new RedisRateLimitStore(pool, DUMMY_LOGGER, Runnable::run, true);
+        assertTrue(store.isLocked("key").isCompletedExceptionally());
+        assertTrue(store.isDegraded());
+        assertTrue(store.incrementAndGet("key", 60).isCompletedExceptionally());
+        org.mockito.Mockito.verify(pool).getResource();
     }
 }

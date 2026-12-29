@@ -46,51 +46,51 @@ public class DatabaseTotpRepository implements TotpRepository {
     }
 
     @Override
-    public CompletableFuture<Void> savePending(Long accountId, byte[] encryptedSecret) {
-        return DatabaseTasks.runAsync(() -> update(
+    public CompletableFuture<Boolean> savePending(Long accountId, byte[] encryptedSecret) {
+        return DatabaseTasks.supplyAsync(() -> update(
                 "UPDATE accounts SET totp_secret = ?, totp_enabled = ?, totp_last_step = 0, totp_backup_codes = NULL "
-                        + "WHERE id = ?", encryptedSecret, false, accountId), executor);
+                        + "WHERE id = ? AND totp_enabled = ?", encryptedSecret, false, accountId, false) > 0, executor);
     }
 
     @Override
-    public CompletableFuture<Boolean> enable(Long accountId, long usedStep, List<String> backupCodeHashes) {
+    public CompletableFuture<Boolean> enable(Long accountId, byte[] expectedSecret, long usedStep, List<String> backupCodeHashes) {
         return DatabaseTasks.supplyAsync(() -> update(
                 "UPDATE accounts SET totp_enabled = ?, totp_last_step = ?, totp_backup_codes = ? "
-                        + "WHERE id = ? AND totp_secret IS NOT NULL AND totp_enabled = ?",
-                true, usedStep, String.join(",", backupCodeHashes), accountId, false) > 0, executor);
+                        + "WHERE id = ? AND totp_secret = ? AND totp_enabled = ?",
+                true, usedStep, String.join(",", backupCodeHashes), accountId, expectedSecret, false) > 0, executor);
     }
 
     @Override
-    public CompletableFuture<Boolean> useStep(Long accountId, long step) {
+    public CompletableFuture<Boolean> useStep(Long accountId, byte[] expectedSecret, long step) {
         return DatabaseTasks.supplyAsync(() -> update(
-                "UPDATE accounts SET totp_last_step = ? WHERE id = ? AND totp_last_step < ?",
-                step, accountId, step) > 0, executor);
+                "UPDATE accounts SET totp_last_step = ? WHERE id = ? AND totp_secret = ? AND totp_enabled = ? AND totp_last_step < ?",
+                step, accountId, expectedSecret, true, step) > 0, executor);
     }
 
     @Override
     public CompletableFuture<Boolean> consumeBackupCode(Long accountId, String hash) {
         return DatabaseTasks.supplyAsync(() -> {
             try (Connection conn = dataSource.getConnection()) {
-                conn.setAutoCommit(false);
-                List<String> codes;
-                try (PreparedStatement select = conn.prepareStatement(
-                        "SELECT totp_backup_codes FROM accounts WHERE id = ?" + (isPostgres ? " FOR UPDATE" : ""))) {
-                    select.setLong(1, accountId);
-                    try (ResultSet rs = select.executeQuery()) {
-                        codes = rs.next() ? split(rs.getString(1)) : List.of();
+                return DatabaseTasks.transaction(conn, () -> {
+                    List<String> codes;
+                    try (PreparedStatement select = conn.prepareStatement(
+                            "SELECT totp_backup_codes FROM accounts WHERE id = ?" + (isPostgres ? " FOR UPDATE" : ""))) {
+                        select.setLong(1, accountId);
+                        try (ResultSet rs = select.executeQuery()) {
+                            codes = rs.next() ? split(rs.getString(1)) : List.of();
+                        }
                     }
-                }
-                if (!codes.contains(hash)) return false;
-                List<String> remaining = new ArrayList<>(codes);
-                remaining.remove(hash);
-                try (PreparedStatement update = conn.prepareStatement(
-                        "UPDATE accounts SET totp_backup_codes = ? WHERE id = ?")) {
-                    update.setString(1, String.join(",", remaining));
-                    update.setLong(2, accountId);
-                    update.executeUpdate();
-                }
-                conn.commit();
-                return true;
+                    if (!codes.contains(hash)) return false;
+                    List<String> remaining = new ArrayList<>(codes);
+                    remaining.remove(hash);
+                    try (PreparedStatement update = conn.prepareStatement(
+                            "UPDATE accounts SET totp_backup_codes = ? WHERE id = ?")) {
+                        update.setString(1, String.join(",", remaining));
+                        update.setLong(2, accountId);
+                        update.executeUpdate();
+                    }
+                    return true;
+                });
             } catch (SQLException e) {
                 throw new RuntimeException("Error using a backup code", e);
             }
@@ -98,18 +98,37 @@ public class DatabaseTotpRepository implements TotpRepository {
     }
 
     @Override
-    public CompletableFuture<Boolean> replaceBackupCodes(Long accountId, long step, List<String> backupCodeHashes) {
+    public CompletableFuture<Boolean> replaceBackupCodes(Long accountId, byte[] expectedSecret, long step, List<String> backupCodeHashes) {
         return DatabaseTasks.supplyAsync(() -> update(
                 "UPDATE accounts SET totp_last_step = ?, totp_backup_codes = ? "
-                        + "WHERE id = ? AND totp_enabled = ? AND totp_last_step < ?",
-                step, String.join(",", backupCodeHashes), accountId, true, step) > 0, executor);
+                        + "WHERE id = ? AND totp_secret = ? AND totp_enabled = ? AND totp_last_step < ?",
+                step, String.join(",", backupCodeHashes), accountId, expectedSecret, true, step) > 0, executor);
     }
 
     @Override
-    public CompletableFuture<Void> disable(Long accountId) {
-        return DatabaseTasks.runAsync(() -> update(
-                "UPDATE accounts SET totp_secret = NULL, totp_enabled = ?, totp_last_step = 0, "
-                        + "totp_backup_codes = NULL WHERE id = ?", false, accountId), executor);
+    public CompletableFuture<Boolean> disable(Long accountId) {
+        return DatabaseTasks.supplyAsync(() -> {
+            try (Connection conn = dataSource.getConnection()) {
+                return DatabaseTasks.transaction(conn, () -> {
+                    boolean enabled;
+                    try (PreparedStatement read = conn.prepareStatement(
+                            "SELECT totp_enabled FROM accounts WHERE id = ?" + (isPostgres ? " FOR UPDATE" : ""))) {
+                        read.setLong(1, accountId);
+                        try (ResultSet rs = read.executeQuery()) {
+                            if (!rs.next()) return false;
+                            enabled = rs.getBoolean(1);
+                        }
+                    }
+                    try (PreparedStatement clear = conn.prepareStatement("UPDATE accounts SET totp_secret = NULL, "
+                            + "totp_enabled = FALSE, totp_last_step = 0, totp_backup_codes = NULL WHERE id = ?")) {
+                        clear.setLong(1, accountId);
+                        return clear.executeUpdate() > 0 && enabled;
+                    }
+                });
+            } catch (SQLException e) {
+                throw new IllegalStateException("Error resetting authenticator", e);
+            }
+        }, executor);
     }
 
     private static List<String> split(String stored) {

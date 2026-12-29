@@ -3,6 +3,10 @@ plugins {
 }
 
 dependencies {
+    compileOnly("org.apache.logging.log4j:log4j-core:2.26.1") { isTransitive = false }
+    compileOnly("org.apache.logging.log4j:log4j-api:2.26.1") { isTransitive = false }
+    testImplementation("org.apache.logging.log4j:log4j-core:2.26.1") { isTransitive = false }
+    testImplementation("org.apache.logging.log4j:log4j-api:2.26.1") { isTransitive = false }
     api(project(":core"))
     implementation(project(":database"))
     implementation("redis.clients:jedis:5.2.0")

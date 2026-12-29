@@ -4,7 +4,7 @@ import io.github.touchfalls.authsecured.domain.account.Account;
 import io.github.touchfalls.authsecured.infrastructure.database.DatabaseManager;
 import io.github.touchfalls.authsecured.infrastructure.database.DatabaseAuditRepository;
 import io.github.touchfalls.authsecured.infrastructure.database.DatabaseSessionRepository;
-import io.github.touchfalls.authsecured.infrastructure.database.SqliteAccountRepository;
+import io.github.touchfalls.authsecured.infrastructure.database.DatabaseAccountRepository;
 import io.github.touchfalls.authsecured.domain.session.Session;
 import io.github.touchfalls.authsecured.domain.auth.LoginAttempt;
 import io.github.touchfalls.authsecured.domain.security.SecurityEvent;
@@ -42,12 +42,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class SqliteAccountRepositoryTest {
 
     private DatabaseManager databaseManager;
-    private SqliteAccountRepository repository;
+    private DatabaseAccountRepository repository;
     private static final PlatformLogger LOGGER = new PlatformLogger() {
         @Override public void info(String message) { }
         @Override public void warning(String message) { }
         @Override public void severe(String message) { }
-        @Override public void severe(String message, Throwable throwable) { }
     };
 
     @BeforeEach
@@ -55,8 +54,7 @@ class SqliteAccountRepositoryTest {
         File dbFile = tempDir.resolve("test_auth.db").toFile();
         databaseManager = new DatabaseManager(LOGGER, "sqlite", "", 0, "", "", "",
                 dbFile.getAbsolutePath(), 2);
-        repository = new SqliteAccountRepository(databaseManager.getDataSource(),
-                databaseManager.getDbExecutor());
+        repository = new DatabaseAccountRepository(databaseManager);
     }
 
     @Test
@@ -313,7 +311,7 @@ class SqliteAccountRepositoryTest {
             try (Statement statement = connection.createStatement();
                  ResultSet version = statement.executeQuery("SELECT version FROM authsecured_schema_version")) {
                 assertTrue(version.next());
-                assertEquals(6, version.getInt(1));
+                assertEquals(7, version.getInt(1));
             }
             try (Statement statement = connection.createStatement();
                  ResultSet table = statement.executeQuery(

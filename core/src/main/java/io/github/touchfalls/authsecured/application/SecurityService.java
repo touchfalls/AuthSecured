@@ -62,8 +62,12 @@ public class SecurityService {
         if (metadata == null || metadata.isBlank()) return "{}";
         String trimmed = metadata.strip();
         if (trimmed.startsWith("{") && trimmed.endsWith("}")) return trimmed;
-        StringBuilder escaped = new StringBuilder(trimmed.length() + 16).append("{\"detail\":\"");
-        for (char c : trimmed.toCharArray()) {
+        return "{\"detail\":" + quoteJson(trimmed) + "}";
+    }
+
+    public static String quoteJson(String value) {
+        StringBuilder escaped = new StringBuilder(value.length() + 2).append('"');
+        for (char c : value.toCharArray()) {
             switch (c) {
                 case '"' -> escaped.append("\\\"");
                 case '\\' -> escaped.append("\\\\");
@@ -73,7 +77,7 @@ public class SecurityService {
                 }
             }
         }
-        return escaped.append("\"}").toString();
+        return escaped.append('"').toString();
     }
 
     public CompletableFuture<Void> purgeAuditLogs(int loginAttemptsDays, int securityEventsDays) {

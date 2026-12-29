@@ -14,13 +14,20 @@ final class BukkitServerScheduler implements PaperScheduler {
     }
 
     @Override
-    public void schedule(Player player, Runnable task) {
-        scheduleGlobal(task);
+    public void schedule(Player player, Runnable task, Runnable retired) {
+        scheduleGlobal(() -> {
+            if (player.isOnline() && Bukkit.getPlayer(player.getUniqueId()) == player) task.run();
+            else retired.run();
+        });
     }
 
     @Override
     public void runOrSchedule(Player player, Runnable task) {
-        runOrScheduleGlobal(task);
+        if (Bukkit.isPrimaryThread()) {
+            if (player.isOnline() && Bukkit.getPlayer(player.getUniqueId()) == player) task.run();
+        } else {
+            schedule(player, task);
+        }
     }
 
     @Override

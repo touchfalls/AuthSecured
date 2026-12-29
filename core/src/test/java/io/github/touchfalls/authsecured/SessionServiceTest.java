@@ -17,10 +17,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class SessionServiceTest {
 
     @Test
-    void testSessionCreationAndRevocation() {
+    void testSessionCreation() {
         SessionRepository repository = Mockito.mock(SessionRepository.class);
         Mockito.when(repository.save(Mockito.any())).thenReturn(CompletableFuture.completedFuture(null));
-        Mockito.when(repository.revoke(Mockito.any())).thenReturn(CompletableFuture.completedFuture(null));
 
         SessionService sessionService = new SessionService(repository, true, 30);
         UUID playerUuid = UUID.randomUUID();
@@ -29,8 +28,7 @@ class SessionServiceTest {
         assertNotNull(session);
         assertEquals(playerUuid, session.getPlayerUuid());
 
-        sessionService.revokeSession(session.getId()).join();
-        Mockito.verify(repository).revoke(session.getId());
+        Mockito.verify(repository).save(session);
     }
 
     @Test
@@ -63,7 +61,6 @@ class SessionServiceTest {
     @Test
     void nonPersistentSessionsStayInMemory() {
         SessionRepository repository = Mockito.mock(SessionRepository.class);
-        Mockito.when(repository.deleteAll()).thenReturn(CompletableFuture.completedFuture(null));
         UUID playerUuid = UUID.randomUUID();
         byte[] ipHash = {4, 5, 6};
         SessionService service = new SessionService(repository, true, false, 60, true);
@@ -71,7 +68,6 @@ class SessionServiceTest {
         service.createSession(1L, playerUuid, ipHash, "server1").join();
 
         assertTrue(service.isValidActiveSession(playerUuid, ipHash).join());
-        Mockito.verify(repository).deleteAll();
         Mockito.verifyNoMoreInteractions(repository);
     }
 
@@ -100,7 +96,6 @@ class SessionServiceTest {
         service.revokeActiveSessionForPlayer(playerUuid).join();
 
         Mockito.verify(repository).revokeAllForAccount(accountId);
-        Mockito.verify(repository, Mockito.never()).revoke(Mockito.any());
     }
 
     @Test
@@ -114,7 +109,6 @@ class SessionServiceTest {
         service.revokeActiveSessionForPlayer(playerUuid).join();
 
         Mockito.verify(repository, Mockito.never()).revokeAllForAccount(Mockito.any());
-        Mockito.verify(repository, Mockito.never()).revoke(Mockito.any());
     }
 
     @Test
@@ -165,7 +159,6 @@ class SessionServiceTest {
     @Test
     void extendingInMemorySessionsKeepsThemValidPastTheirOriginalExpiry() throws InterruptedException {
         SessionRepository repository = Mockito.mock(SessionRepository.class);
-        Mockito.when(repository.deleteAll()).thenReturn(CompletableFuture.completedFuture(null));
         SessionService service = new SessionService(repository, true, false, 1, false);
         service.setExtendWhileOnline(true);
         UUID playerUuid = UUID.randomUUID();
@@ -176,8 +169,7 @@ class SessionServiceTest {
         Thread.sleep(1_100);
         assertTrue(service.isValidActiveSession(playerUuid).join());
 
-        // The extended copy keeps the session ID, so revoking it still ends the session.
-        service.revokeSession(original.getId()).join();
+        service.revokeAllSessionsForAccount(original.getAccountId()).join();
         assertFalse(service.isValidActiveSession(playerUuid).join());
         Mockito.verify(repository, Mockito.never()).extendActive(Mockito.any(), Mockito.any());
     }

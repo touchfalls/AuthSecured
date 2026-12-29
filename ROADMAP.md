@@ -83,7 +83,7 @@ The server checklist is in [docs/MANUAL_TESTING.md](docs/MANUAL_TESTING.md).
 - [x] Audit events: `ACCOUNT_LOCKED` is written by the password or 2FA failure that locks the account,
       `SESSION_REVOKED` by `/sessions revoke`; `LOGIN_FAILURE` was removed (failures are in `login_attempts`
       with their reason). A failed audit write is logged as a warning and never fails the login itself.
-- [x] Tests: mixin parity across the 17 Fabric targets (`MixinAuditTest`); concurrent registration on a real
+- [x] Tests: mixin parity across the 9 Fabric targets (`MixinAuditTest`); concurrent registration on a real
       PostgreSQL (`PostgresIntegrationTest`, runs in CI).
 - [ ] Tests: Paper and Fabric restriction parity.
 

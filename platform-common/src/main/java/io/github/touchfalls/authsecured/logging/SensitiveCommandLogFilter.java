@@ -1,4 +1,4 @@
-package io.github.touchfalls.authsecured.paper.logging;
+package io.github.touchfalls.authsecured.logging;
 
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.core.Filter;
@@ -16,24 +16,24 @@ import java.util.Locale;
  * Paper logs the raw command before firing PlayerCommandPreprocessEvent, so an
  * event listener alone cannot keep password arguments out of the console.
  */
-public final class PaperSensitiveCommandLogFilter extends AbstractFilter implements AutoCloseable {
+public final class SensitiveCommandLogFilter extends AbstractFilter implements AutoCloseable {
 
     private static final String PAPER_COMMAND_MARKER = "issued server command:";
     private final LoggerContext context;
     private final LoggerConfig rootLogger;
 
-    private PaperSensitiveCommandLogFilter(LoggerContext context, LoggerConfig rootLogger) {
+    private SensitiveCommandLogFilter(LoggerContext context, LoggerConfig rootLogger) {
         super(Filter.Result.NEUTRAL, Filter.Result.NEUTRAL);
         this.context = context;
         this.rootLogger = rootLogger;
     }
 
-    public static PaperSensitiveCommandLogFilter install() {
+    public static SensitiveCommandLogFilter install() {
         if (!(LogManager.getContext(false) instanceof LoggerContext context)) {
-            throw new IllegalStateException("Paper is not using a supported Log4j2 context");
+            throw new IllegalStateException("Server is not using a supported Log4j2 context");
         }
         LoggerConfig rootLogger = context.getConfiguration().getRootLogger();
-        PaperSensitiveCommandLogFilter filter = new PaperSensitiveCommandLogFilter(context, rootLogger);
+        SensitiveCommandLogFilter filter = new SensitiveCommandLogFilter(context, rootLogger);
         rootLogger.addFilter(filter);
         context.updateLoggers();
         return filter;

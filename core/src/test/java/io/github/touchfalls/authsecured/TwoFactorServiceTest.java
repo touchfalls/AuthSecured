@@ -32,32 +32,34 @@ class TwoFactorServiceTest {
             return CompletableFuture.completedFuture(secret == null ? Optional.empty()
                     : Optional.of(new State(secret, enabled, lastStep, List.copyOf(backup))));
         }
-        public CompletableFuture<Void> savePending(Long id, byte[] encrypted) {
+        public CompletableFuture<Boolean> savePending(Long id, byte[] encrypted) {
+            if (enabled) return CompletableFuture.completedFuture(false);
             secret = encrypted; enabled = false; lastStep = 0; backup = new ArrayList<>();
-            return CompletableFuture.completedFuture(null);
+            return CompletableFuture.completedFuture(true);
         }
-        public CompletableFuture<Boolean> enable(Long id, long step, List<String> hashes) {
-            if (secret == null || enabled) return CompletableFuture.completedFuture(false);
+        public CompletableFuture<Boolean> enable(Long id, byte[] expectedSecret, long step, List<String> hashes) {
+            if (enabled || !java.util.Arrays.equals(secret, expectedSecret)) return CompletableFuture.completedFuture(false);
             enabled = true; lastStep = step; backup = new ArrayList<>(hashes);
             return CompletableFuture.completedFuture(true);
         }
-        public CompletableFuture<Boolean> useStep(Long id, long step) {
-            if (step <= lastStep) return CompletableFuture.completedFuture(false);
+        public CompletableFuture<Boolean> useStep(Long id, byte[] expectedSecret, long step) {
+            if (!enabled || !java.util.Arrays.equals(secret, expectedSecret) || step <= lastStep) return CompletableFuture.completedFuture(false);
             lastStep = step;
             return CompletableFuture.completedFuture(true);
         }
         public CompletableFuture<Boolean> consumeBackupCode(Long id, String hash) {
             return CompletableFuture.completedFuture(backup.remove(hash));
         }
-        public CompletableFuture<Boolean> replaceBackupCodes(Long id, long step, List<String> hashes) {
-            if (!enabled || step <= lastStep) return CompletableFuture.completedFuture(false);
+        public CompletableFuture<Boolean> replaceBackupCodes(Long id, byte[] expectedSecret, long step, List<String> hashes) {
+            if (!enabled || !java.util.Arrays.equals(secret, expectedSecret) || step <= lastStep) return CompletableFuture.completedFuture(false);
             lastStep = step;
             backup = new ArrayList<>(hashes);
             return CompletableFuture.completedFuture(true);
         }
-        public CompletableFuture<Void> disable(Long id) {
+        public CompletableFuture<Boolean> disable(Long id) {
+            boolean wasEnabled = enabled;
             secret = null; enabled = false; backup = new ArrayList<>();
-            return CompletableFuture.completedFuture(null);
+            return CompletableFuture.completedFuture(wasEnabled);
         }
     }
 
@@ -92,7 +94,7 @@ class TwoFactorServiceTest {
                 .thenReturn(CompletableFuture.completedFuture(null));
         login = spy(new LoginService(accounts, mock(PasswordService.class), limits, mock(SessionService.class),
                 security, 5, 900, notifier));
-        doReturn(CompletableFuture.completedFuture(false)).when(login).completeLogin(any(), eq(uuid), anyString(), any());
+        doReturn(CompletableFuture.completedFuture(false)).when(login).completeLogin(any(), any());
         service = new TwoFactorService(accounts, repository, totp, limits, security, login);
     }
 
@@ -132,7 +134,7 @@ class TwoFactorServiceTest {
         verify(accounts).incrementFailedAttemptsAtomic(any(), eq(5), eq(900L), eq(600L), any());
         verify(limits).recordFailedLoginAttempt("player", ip);
         verify(notifier).loginFailure("Player", "INVALID_TWO_FACTOR_CODE");
-        verify(login, never()).completeLogin(any(), any(), any(), any());
+        verify(login, never()).completeLogin(any(), any());
     }
 
     @Test
@@ -142,7 +144,7 @@ class TwoFactorServiceTest {
         String code = currentCode();
 
         assertEquals(TwoFactorService.Status.OK, service.verifyLogin(uuid, code, ip).join().status());
-        verify(login).completeLogin(any(), eq(uuid), eq("player"), eq(ip));
+        verify(login).completeLogin(any(), eq(ip));
 
         assertEquals(TwoFactorService.Status.INVALID_CODE, service.verifyLogin(uuid, code, ip).join().status(),
                 "the same code cannot be replayed");
@@ -243,6 +245,6 @@ class TwoFactorServiceTest {
         when(limits.isAccountRateLimited("player")).thenReturn(CompletableFuture.completedFuture(true));
 
         assertEquals(TwoFactorService.Status.RATE_LIMITED, service.verifyLogin(uuid, currentCode(), ip).join().status());
-        verify(login, never()).completeLogin(any(), any(), any(), any());
+        verify(login, never()).completeLogin(any(), any());
     }
 }

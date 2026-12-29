@@ -165,7 +165,16 @@ public final class FabricCommandRegistration {
                 .then(Commands.argument("arguments", greedyString()).executes(context ->
                         twoFactor(mod, context.getSource().getPlayerOrException(),
                                 StringArgumentType.getString(context, "arguments")))));
-        Set<String> registeredPasswordNames = new HashSet<>();
+        Set<String> registeredPasswordNames = new HashSet<>(Set.of("l", "reg", "cp"));
+        Set<String> unavailable = new HashSet<>();
+        Map.of("l", "login", "reg", "register", "cp", "changepassword").forEach((alias, canonical) -> {
+            var node = dispatcher.getRoot().getChild(alias);
+            if (node == null || node.getRedirect() != dispatcher.getRoot().getChild(canonical)
+                    || node.getCommand() != null || !node.getChildren().isEmpty()) {
+                unavailable.add("/" + alias);
+            }
+        });
+        mod.setUnavailableAliases(unavailable);
         for (String canonical : List.of("login", "register", "changepassword", "2fa")) {
             var node = dispatcher.getRoot().getChild(canonical);
             if (node == null) continue;

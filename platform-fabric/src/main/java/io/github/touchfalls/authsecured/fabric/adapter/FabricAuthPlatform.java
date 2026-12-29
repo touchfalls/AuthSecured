@@ -4,7 +4,6 @@ import io.github.touchfalls.authsecured.fabric.command.FabricClipboardText;
 import io.github.touchfalls.authsecured.ports.AuthPlatform;
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import io.github.touchfalls.authsecured.ports.PlayerRestrictionAdapter;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
@@ -20,8 +19,7 @@ public final class FabricAuthPlatform implements AuthPlatform {
     private final PlayerRestrictionAdapter restrictionAdapter;
     private volatile MinecraftServer server;
 
-    public FabricAuthPlatform(PlatformLogger logger, PlayerRestrictionAdapter restrictionAdapter) {
-        Path path = FabricLoader.getInstance().getConfigDir().resolve("authsecured");
+    public FabricAuthPlatform(PlatformLogger logger, PlayerRestrictionAdapter restrictionAdapter, Path path) {
         this.dataFolder = path.toFile();
         this.logger = logger;
         this.restrictionAdapter = restrictionAdapter;

@@ -28,7 +28,8 @@ class RegistrationServiceSecurityTest {
         when(accounts.countAccountsByIpHash(any())).thenReturn(CompletableFuture.failedFuture(
                 new IllegalStateException("token=secret")));
         RegistrationService service = new RegistrationService(accounts, passwords, limits,
-                mock(SecurityService.class), logger);
+                mock(SecurityService.class), logger,
+                new LoginService(accounts, passwords, limits, mock(SessionService.class), mock(SecurityService.class), 5, 900));
         assertEquals(AuthResult.INTERNAL_ERROR, service.register(UUID.randomUUID(), "Player",
                 "safePassword12".toCharArray(), new byte[]{1}).join());
         org.mockito.ArgumentCaptor<String> message = org.mockito.ArgumentCaptor.forClass(String.class);
@@ -51,7 +52,8 @@ class RegistrationServiceSecurityTest {
         when(accounts.save(any(), any(), anyInt())).thenReturn(CompletableFuture.failedFuture(
                 new DuplicateAccountException("duplicate", new IllegalStateException())));
 
-        RegistrationService service = new RegistrationService(accounts, passwords, limits, security);
+        RegistrationService service = new RegistrationService(accounts, passwords, limits, security, null,
+                new LoginService(accounts, passwords, limits, mock(SessionService.class), mock(SecurityService.class), 5, 900));
         assertEquals(AuthResult.ALREADY_REGISTERED,
                 service.register(UUID.randomUUID(), "Player", "safePassword12".toCharArray(), new byte[]{1}).join());
     }
@@ -71,8 +73,31 @@ class RegistrationServiceSecurityTest {
         when(accounts.save(any(), any(), anyInt())).thenReturn(CompletableFuture.failedFuture(
                 new AccountLimitExceededException("full")));
 
-        RegistrationService service = new RegistrationService(accounts, passwords, limits, security);
+        RegistrationService service = new RegistrationService(accounts, passwords, limits, security, null,
+                new LoginService(accounts, passwords, limits, mock(SessionService.class), mock(SecurityService.class), 5, 900));
         assertEquals(AuthResult.RATE_LIMITED,
                 service.register(UUID.randomUUID(), "Player", "safePassword12".toCharArray(), new byte[]{1}).join());
+    }
+
+    @Test
+    void registrationAndLoginShareOneOutstandingCheckPerPlayer() {
+        var accounts = mock(AccountRepository.class);
+        var passwords = mock(PasswordService.class);
+        var limits = mock(RateLimitService.class);
+        var security = mock(SecurityService.class);
+        var login = new LoginService(accounts, passwords, limits, mock(SessionService.class), security, 5, 900);
+        var registration = new RegistrationService(accounts, passwords, limits, security, null, login);
+        when(passwords.validatePolicy(any())).thenReturn(true);
+        var count = new CompletableFuture<Long>();
+        when(accounts.countAccountsByIpHash(any())).thenReturn(count);
+        var uuid = UUID.randomUUID();
+        byte[] ip = {1};
+        char[] password = "safePassword12".toCharArray();
+        var first = registration.register(uuid, "Player", password, ip);
+        assertEquals(AuthResult.RATE_LIMITED, registration.register(uuid, "Player", password, ip).join());
+        assertEquals(AuthResult.RATE_LIMITED, login.login(uuid, "Player", password, ip).join());
+        count.completeExceptionally(new IllegalStateException());
+        assertEquals(AuthResult.INTERNAL_ERROR, first.join());
+        verify(accounts, times(1)).countAccountsByIpHash(any());
     }
 }

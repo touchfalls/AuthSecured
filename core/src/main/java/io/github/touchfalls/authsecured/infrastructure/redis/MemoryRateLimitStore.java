@@ -24,7 +24,8 @@ public class MemoryRateLimitStore implements RateLimitStore {
     private record Counter(int count, long expireAtEpochSecond) {}
 
     private final Map<String, Counter> counters = new HashMap<>();
-    private final Map<String, Long> locks = new HashMap<>();
+    private final Map<String, Long> accountLocks = new HashMap<>();
+    private final Map<String, Long> ipLocks = new HashMap<>();
     private final int maxEntries;
     private long nextCleanupEpochSecond;
 
@@ -58,6 +59,7 @@ public class MemoryRateLimitStore implements RateLimitStore {
     public synchronized CompletableFuture<Boolean> isLocked(String lockKey) {
         long now = Instant.now().getEpochSecond();
         cleanExpired(now);
+        var locks = locksFor(lockKey);
         Long expire = locks.get(lockKey);
         if (expire == null) return CompletableFuture.completedFuture(false);
         if (expire < now) {
@@ -71,8 +73,9 @@ public class MemoryRateLimitStore implements RateLimitStore {
     public synchronized CompletableFuture<Void> setLock(String lockKey, long lockSeconds) {
         long now = Instant.now().getEpochSecond();
         cleanExpired(now);
+        var locks = locksFor(lockKey);
         if (!locks.containsKey(lockKey) && locks.size() >= maxEntries) {
-            evictSoonestLock();
+            evictSoonestLock(locks);
         }
         locks.put(lockKey, now + lockSeconds);
         return CompletableFuture.completedFuture(null);
@@ -81,7 +84,7 @@ public class MemoryRateLimitStore implements RateLimitStore {
     @Override
     public synchronized CompletableFuture<Void> reset(String key) {
         counters.remove(key);
-        locks.remove(key);
+        locksFor(key).remove(key);
         return CompletableFuture.completedFuture(null);
     }
 
@@ -89,7 +92,8 @@ public class MemoryRateLimitStore implements RateLimitStore {
         if (now < nextCleanupEpochSecond) return;
         nextCleanupEpochSecond = now + CLEANUP_INTERVAL_SECONDS;
         counters.entrySet().removeIf(entry -> entry.getValue().expireAtEpochSecond() < now);
-        locks.entrySet().removeIf(entry -> entry.getValue() < now);
+        ipLocks.entrySet().removeIf(entry -> entry.getValue() < now);
+        accountLocks.entrySet().removeIf(entry -> entry.getValue() < now);
     }
 
     // shortcut: a count tie can still evict a key with one real failure; upgrade
@@ -110,7 +114,11 @@ public class MemoryRateLimitStore implements RateLimitStore {
         if (victim != null) counters.remove(victim);
     }
 
-    private void evictSoonestLock() {
+    private Map<String, Long> locksFor(String key) {
+        return key.startsWith("authsecured:lock:ip:") ? ipLocks : accountLocks;
+    }
+
+    private static void evictSoonestLock(Map<String, Long> locks) {
         String victim = null;
         long soonest = Long.MAX_VALUE;
         for (Map.Entry<String, Long> entry : locks.entrySet()) {

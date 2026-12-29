@@ -24,7 +24,7 @@ class LoginAuditIntegrationTest {
             var uuid = UUID.randomUUID();
             byte[] first = {1}, second = {2};
             assertEquals(SUCCESS, auth.register(uuid, "Steve", "SafeExample42".toCharArray(), first).join());
-            assertEquals(SUCCESS, auth.login(uuid, "Steve", "SafeExample42".toCharArray(), first).join());
+            assertEquals(SUCCESS, auth.restoreSession(uuid, "Steve", first).join());
             assertEquals(NO_SESSION, auth.restoreSession(uuid, "Steve", second).join());
             assertEquals(SUCCESS_NEW_ADDRESS, auth.login(uuid, "Steve", "SafeExample42".toCharArray(), second).join());
             assertEquals(SUCCESS_NEW_ADDRESS, auth.restoreSession(uuid, "Steve", first).join());
@@ -58,7 +58,7 @@ class LoginAuditIntegrationTest {
                 try (var connection = container.getDatabaseManager().getDataSource().getConnection();
                      var statement = connection.createStatement();
                      var rows = statement.executeQuery(
-                             "SELECT metadata FROM security_events WHERE event_type = 'ADMIN_ACTION' ORDER BY id")) {
+                             "SELECT metadata FROM security_events WHERE event_type = 'ADMIN_ACTION' ORDER BY created_at, id")) {
                     while (rows.next()) payloads.add(rows.getString(1));
                 }
                 if (payloads.size() < 2) Thread.sleep(10);
@@ -159,7 +159,7 @@ class LoginAuditIntegrationTest {
             assertTrue(joined.contains("Steve"), joined);
             assertTrue(joined.contains("offline"), joined);
             assertTrue(joined.contains("disabled"), joined);
-            assertTrue(joined.contains("Active sessions: §f1"), joined);
+            assertTrue(joined.contains("Active sessions: §f2"), joined);
             assertTrue(joined.contains("Lock: §fnone"), joined);
             assertTrue(joined.contains("Failed login attempts: §f1"), joined);
             assertFalse(joined.contains("SafeExample42"), joined);
@@ -240,5 +240,30 @@ class LoginAuditIntegrationTest {
         var container = new DependencyContainer(platform);
         container.init();
         return container;
+    }
+
+    @Test
+    void temporaryPasswordRequiresChangeBeforeANewSessionCanBeRestored() throws Exception {
+        try (var container = start()) {
+            var auth = container.getAuthService();
+            UUID uuid = UUID.randomUUID();
+            byte[] home = {1}, current = {2};
+            assertEquals(SUCCESS, auth.register(uuid, "Steve", "SafeExample42".toCharArray(), home).join());
+            var reset = auth.issueTemporaryPassword("Steve", 16, 600, null).join();
+            try {
+                assertEquals(NO_SESSION, auth.restoreSession(uuid, "Steve", home).join());
+                assertEquals(PASSWORD_CHANGE_REQUIRED, auth.login(uuid, "Steve", reset.copyPassword(), current).join());
+                assertEquals(NO_SESSION, auth.restoreSession(uuid, "Steve", current).join());
+                assertEquals(SUCCESS, auth.changePassword(uuid, "Steve", reset.copyPassword(),
+                        "NewExample43".toCharArray(), current).join());
+                assertEquals(SUCCESS, auth.restoreSession(uuid, "Steve", current).join());
+                assertEquals(NO_SESSION, auth.restoreSession(uuid, "Steve", home).join());
+                var events = container.getSecurityService().findRecentAuditEntries(100, "steve").join();
+                assertFalse(events.stream().anyMatch(e -> "TWO_FACTOR_DISABLED".equals(e.event())));
+                assertEquals(1, events.stream().filter(e -> "LOGIN_NEW_ADDRESS".equals(e.event())).count());
+            } finally {
+                reset.destroy();
+            }
+        }
     }
 }

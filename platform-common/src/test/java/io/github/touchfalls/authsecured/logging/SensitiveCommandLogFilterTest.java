@@ -1,11 +1,11 @@
-package io.github.touchfalls.authsecured.paper.logging;
+package io.github.touchfalls.authsecured.logging;
 
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class PaperSensitiveCommandLogFilterTest {
+class SensitiveCommandLogFilterTest {
 
     @Test
     void blocksEveryPasswordBearingCommandAndAlias() {
@@ -41,5 +41,17 @@ class PaperSensitiveCommandLogFilterTest {
         }) {
             assertFalse(SensitiveCommandLogMatcher.containsCommandWithArgument(line), String.valueOf(line));
         }
+    }
+
+    @Test
+    void filtersActualLogEventsWithSpacedLabels() {
+        var event = org.apache.logging.log4j.core.impl.Log4jLogEvent.newBuilder()
+                .setMessage(new org.apache.logging.log4j.message.ParameterizedMessage(
+                        "{} issued server command: {}", "Steve", "/  login secret")).build();
+        try (var filter = SensitiveCommandLogFilter.install()) {
+            org.junit.jupiter.api.Assertions.assertEquals(org.apache.logging.log4j.core.Filter.Result.DENY,
+                    filter.filter(event));
+        }
+        assertTrue(SensitiveCommandLogMatcher.containsCommandWithArgument("Steve: /   authsecured:cp secret new"));
     }
 }

@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag such as v1.4.0 builds Paper and every supported Fabric target in parallel,
+# Pushing a tag such as v1.4.1 builds Paper and every supported Fabric target in parallel,
 # creates the GitHub release and uploads all files to Modrinth. Needs the MODRINTH_TOKEN
 # repository secret ("Create versions" scope) and MODRINTH_CHANGELOG_<version>.md.
 on:
@@ -23,6 +23,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       fabric: ${{ steps.meta.outputs.fabric }}
+      universal: ${{ steps.meta.outputs.universal }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: meta
@@ -36,6 +37,8 @@ jobs:
           fabric=$(sed -n '/^versions=(/,/^)/p' build_fabric_matrix.sh | grep -o '"[^"]*"' | tr -d '"' | jq -R . | jq -sc .)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "fabric=$fabric" >> "$GITHUB_OUTPUT"
+          universal=$(jq -er '[.[] | select(startswith("26."))][0]' <<< "$fabric")
+          echo "universal=$universal" >> "$GITHUB_OUTPUT"
 
   paper:
     name: Test and build Paper
@@ -83,7 +86,7 @@ jobs:
       - name: Build and test Fabric ${{ matrix.minecraft }}
         run: ./gradlew $GRADLE_TOOLCHAINS :platform-fabric:clean :platform-fabric:build -Pminecraft_version=${{ matrix.minecraft }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.minecraft == '1.21.1' || matrix.minecraft == '1.21.11' || matrix.minecraft == '26.1'
+        if: ${{ !startsWith(matrix.minecraft, '26.') || matrix.minecraft == needs.check.outputs.universal }}
         with:
           name: release-fabric-${{ matrix.minecraft }}
           path: |
@@ -91,7 +94,7 @@ jobs:
             !platform-fabric/build/libs/*-dev-shadow.jar
           if-no-files-found: error
       - name: Start the universal Fabric JAR on the latest supported server
-        if: matrix.minecraft == '26.1' && vars.MINECRAFT_EULA == 'true'
+        if: matrix.minecraft == needs.check.outputs.universal && vars.MINECRAFT_EULA == 'true'
         env:
           MINECRAFT_EULA: ${{ vars.MINECRAFT_EULA }}
         run: bash scripts/smoke_fabric.sh
@@ -114,6 +117,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
         run: >
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
           gh release create "$GITHUB_REF_NAME" build/libs/authsecured-*.jar
           --title "AuthSecured $VERSION" --notes-file "MODRINTH_CHANGELOG_$VERSION.md"
       # Safe to re-run: versions already on Modrinth are skipped.

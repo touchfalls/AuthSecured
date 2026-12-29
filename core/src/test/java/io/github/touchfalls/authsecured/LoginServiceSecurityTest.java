@@ -140,11 +140,13 @@ class LoginServiceSecurityTest {
         when(accounts.findByUuid(attackerUuid)).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
         doReturn(CompletableFuture.completedFuture(null)).when(passwords).verifyDummyAsync(any());
 
+        var notifier = mock(SecurityNotifier.class);
         LoginService service = new LoginService(accounts, passwords, limits,
-                mock(SessionService.class), security, 5, 900);
+                mock(SessionService.class), security, 5, 900, notifier);
 
         assertEquals(AuthResult.INVALID_PASSWORD,
                 service.login(attackerUuid, "sTeve", "guess".toCharArray(), new byte[]{1}).join());
+        verifyNoInteractions(notifier);
         verify(limits, never()).recordFailedLoginAttempt(eq("steve"), any());
         verify(limits, never()).isAccountRateLimited("steve");
         verify(limits).recordFailedLoginAttempt("", new byte[]{1});

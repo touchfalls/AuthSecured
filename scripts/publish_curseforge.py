@@ -16,20 +16,16 @@ Usage:
 """
 
 import argparse
-import json
 import os
 import pathlib
 import sys
-import urllib.error
-import urllib.request
-import uuid
+from functools import partial
 
-from publish_modrinth import PAPER_GAME_VERSIONS, fabric_targets, project_version
+from publish_modrinth import PAPER_GAME_VERSIONS, ROOT, fabric_targets, multipart, project_version, request
 
 FABRIC_API_BASE = "https://minecraft.curseforge.com/api"
 BUKKIT_API_BASE = "https://dev.bukkit.org/api"
-USER_AGENT = "touchfalls/AuthSecured release script (github.com/touchfalls/AuthSecured)"
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+curseforge_request = partial(request, token_header="X-Api-Token")
 
 
 def load_token(required: bool = True) -> str | None:
@@ -43,32 +39,6 @@ def load_token(required: bool = True) -> str | None:
     if required:
         sys.exit(f"No CurseForge token: set CURSEFORGE_TOKEN or create {path}")
     return None
-
-
-def request(method: str, url: str, token: str, body: bytes = None, content_type: str = None):
-    req = urllib.request.Request(url, data=body, method=method)
-    req.add_header("User-Agent", USER_AGENT)
-    req.add_header("X-Api-Token", token)
-    if content_type:
-        req.add_header("Content-Type", content_type)
-    try:
-        with urllib.request.urlopen(req, timeout=120) as response:
-            return json.loads(response.read() or b"null")
-    except urllib.error.HTTPError as error:
-        detail = error.read().decode("utf-8", "replace")[:500]
-        raise RuntimeError(f"{method} {url} failed: HTTP {error.code} {detail}") from None
-
-
-def multipart(metadata: dict, file_path: pathlib.Path):
-    boundary = uuid.uuid4().hex
-    parts = [
-        f"--{boundary}\r\nContent-Disposition: form-data; name=\"metadata\"\r\n"
-        f"Content-Type: application/json\r\n\r\n".encode() + json.dumps(metadata).encode() + b"\r\n",
-        f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_path.name}\"\r\n"
-        f"Content-Type: application/java-archive\r\n\r\n".encode() + file_path.read_bytes() + b"\r\n",
-        f"--{boundary}--\r\n".encode(),
-    ]
-    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
 def index_game_versions(version_types: list[dict], versions: list[dict]) -> dict[str, dict[str, int]]:
@@ -187,8 +157,8 @@ def build_plan(version: str, changelog: str, fabric_project: str, paper_project:
 
 
 def fetch_catalog(api_base: str, token: str) -> dict[str, dict[str, int]]:
-    version_types = request("GET", f"{api_base}/game/version-types", token)
-    versions = request("GET", f"{api_base}/game/versions", token)
+    version_types = curseforge_request("GET", f"{api_base}/game/version-types", token)
+    versions = curseforge_request("GET", f"{api_base}/game/versions", token)
     return index_game_versions(version_types, versions)
 
 
@@ -237,8 +207,8 @@ def main():
             print(f"would   {label} gameVersions={ids}")
             continue
         # shortcut: CurseForge legacy upload API has no endpoint to check existing files; upgrade if Eternal API is added.
-        body, content_type = multipart(upload["metadata"], upload["file"])
-        created = request("POST", f"{upload['api_base']}/projects/{upload['project_id']}/upload-file",
+        body, content_type = multipart(upload["metadata"], upload["file"], "metadata")
+        created = curseforge_request("POST", f"{upload['api_base']}/projects/{upload['project_id']}/upload-file",
                           token, body, content_type)
         print(f"created {label} id={created.get('id')}")
 

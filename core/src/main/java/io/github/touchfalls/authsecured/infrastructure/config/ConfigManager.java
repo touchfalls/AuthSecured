@@ -27,7 +27,7 @@ public final class ConfigManager {
     public ConfigManager(File dataFolder, PlatformLogger logger) {
         this.dataFolder = dataFolder;
         this.logger = logger;
-        this.localizationManager = new LocalizationManager(dataFolder, "en", logger);
+        this.localizationManager = new LocalizationManager(dataFolder, logger);
     }
 
     public boolean loadConfigurations() {
@@ -52,7 +52,13 @@ public final class ConfigManager {
             }
 
             validate(loadedValues);
-            if (!notificationSectionPresent) migrateNotificationSettings(configFile, loadedValues, yaml);
+            if (!notificationSectionPresent) {
+                try {
+                    migrateNotificationSettings(configFile, loadedValues, yaml);
+                } catch (java.io.IOException | java.nio.file.ReadOnlyFileSystemException e) {
+                    logger.warning("Cannot update config.yml. Using notification defaults in memory.");
+                }
+            }
 
             // Publish a complete, immutable snapshot so event threads never see a
             // partially reloaded configuration.
@@ -147,7 +153,7 @@ public final class ConfigManager {
         }
     }
 
-    private void migrateNotificationSettings(File configFile, Map<String, Object> values, Yaml yaml) throws Exception {
+    private void migrateNotificationSettings(File configFile, Map<String, Object> values, Yaml yaml) throws java.io.IOException {
         String block = "\n\n# Security alerts. Passwords and raw IP addresses are never sent.\n"
                 + "notifications:\n"
                 + "  login-failures:\n"
@@ -199,8 +205,8 @@ public final class ConfigManager {
 
     private static void validateInteger(Map<String, Object> values, String path, int minimum, int maximum) {
         Object value = values.get(path);
-        if (value != null && (!(value instanceof Number number)
-                || number.longValue() < minimum || number.longValue() > maximum)) {
+        if (value != null && (!(value instanceof Integer || value instanceof Long)
+                || ((Number) value).longValue() < minimum || ((Number) value).longValue() > maximum)) {
             throw new IllegalArgumentException("invalid integer value");
         }
     }

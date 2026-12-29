@@ -1,5 +1,8 @@
 package io.github.touchfalls.authsecured.fabric.mixin;
 
+import com.mojang.brigadier.tree.RootCommandNode;
+import org.spongepowered.asm.mixin.injection.callback.LocalCapture;
+import java.util.Map;
 import com.mojang.brigadier.ParseResults;
 import io.github.touchfalls.authsecured.fabric.AuthSecuredFabricMod;
 import io.github.touchfalls.authsecured.util.SecretRedactor;
@@ -36,5 +39,13 @@ public abstract class CommandsLegacyMixin {
     @ModifyVariable(method = "performCommand", at = @At("HEAD"), argsOnly = true)
     private String authsecured$redactSensitiveArguments(String command) {
         return SecretRedactor.redactCommand(command);
+    }
+
+    @Inject(method = "sendCommands", locals = LocalCapture.CAPTURE_FAILHARD,
+            at = @At(value = "NEW", target = "net/minecraft/network/protocol/game/ClientboundCommandsPacket"))
+    private void authsecured$filterCommands(ServerPlayer player, CallbackInfo callback, Map<?, ?> nodes,
+                                             RootCommandNode<?> root) {
+        var mod = AuthSecuredFabricMod.getInstance();
+        if (mod != null) mod.filterCommands(player.getUUID(), root);
     }
 }

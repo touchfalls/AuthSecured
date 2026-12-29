@@ -1,5 +1,6 @@
 package io.github.touchfalls.authsecured.paper.listener;
 
+import static org.mockito.Mockito.*;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -51,5 +52,21 @@ class PaperSensitiveCommandListenerTest {
         java.util.Map<String, String> labels = PaperSensitiveCommandListener.declaredPasswordLabels(null);
 
         assertEquals(java.util.Set.of("login", "register", "changepassword", "2fa"), labels.keySet());
+    }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void foreignNamespaceIsIgnoredAndOwnedAliasIsRedactedEvenWhenUnavailable() {
+        var plugin = mock(org.bukkit.plugin.java.JavaPlugin.class);
+        var description = mock(org.bukkit.plugin.PluginDescriptionFile.class);
+        when(plugin.getDescription()).thenReturn(description);
+        var listener = new PaperSensitiveCommandListener(plugin, null, null, null);
+        var event = mock(org.bukkit.event.player.PlayerCommandPreprocessEvent.class);
+        when(event.getMessage()).thenReturn("/coreprotect:l test", "/  authsecured:cp secret new");
+        listener.onSensitiveCommand(event);
+        verify(event, never()).setCancelled(true);
+        listener.onSensitiveCommand(event);
+        verify(event).setMessage("/cp [REDACTED]");
+        verify(event).setCancelled(true);
     }
 }

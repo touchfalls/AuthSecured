@@ -12,7 +12,6 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
@@ -59,11 +58,16 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
         }
         byte[] ipHash = ipHashService.hashIp(ipAddress);
         Object connectionToken = platform.currentConnectionToken(playerUuid);
+        if (connectionToken == null) {
+            if (password != null) Arrays.fill(password, ' ');
+            if (confirmPassword != null) Arrays.fill(confirmPassword, ' ');
+            return CompletableFuture.completedFuture(null);
+        }
         return authService.register(playerUuid, playerName, password, ipHash)
                 .thenAccept(result -> platform.runTaskForPlayer(playerUuid, () -> {
                     // A disconnect-and-reconnect under the same UUID while this was hashing must
                     // not authenticate the new connection with the old one's result (audit #6).
-                    if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
+                    if (connectionToken == null || connectionToken != platform.currentConnectionToken(playerUuid)) return;
                     if (result == AuthResult.SUCCESS) {
                         platform.getRestrictionAdapter().setPlayerAuthenticated(playerUuid);
                         clearAuthenticationTimeout(playerUuid);
@@ -100,11 +104,15 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
         }
         byte[] ipHash = ipHashService.hashIp(ipAddress);
         Object connectionToken = platform.currentConnectionToken(playerUuid);
+        if (connectionToken == null) {
+            if (password != null) Arrays.fill(password, ' ');
+            return CompletableFuture.completedFuture(null);
+        }
         return authService.loginWithDetails(playerUuid, playerName, password, ipHash)
                 .thenAccept(outcome -> platform.runTaskForPlayer(playerUuid, () -> {
                     // A disconnect-and-reconnect under the same UUID while this was hashing must
                     // not authenticate the new connection with the old one's result (audit #6).
-                    if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
+                    if (connectionToken == null || connectionToken != platform.currentConnectionToken(playerUuid)) return;
                     AuthResult result = outcome.result();
                     if (result == AuthResult.SUCCESS || result == AuthResult.SUCCESS_NEW_ADDRESS) {
                         platform.getRestrictionAdapter().setPlayerAuthenticated(playerUuid);
@@ -121,8 +129,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                                     Map.of("count", String.valueOf(outcome.failedAttempts()))));
                         }
                     } else if (result == AuthResult.TWO_FACTOR_REQUIRED) {
-                        pendingTwoFactor.put(playerUuid, new PendingTwoFactor(connectionToken,
-                                Instant.now().plus(TWO_FACTOR_WINDOW)));
+                        rememberPendingLogin(playerUuid, connectionToken);
                         platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-required"));
                     } else {
                         if (result == AuthResult.PASSWORD_CHANGE_REQUIRED) {
@@ -165,11 +172,16 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
         }
         byte[] ipHash = ipHashService.hashIp(ipAddress);
         Object connectionToken = platform.currentConnectionToken(playerUuid);
+        if (connectionToken == null) {
+            if (oldPassword != null) Arrays.fill(oldPassword, ' ');
+            if (newPassword != null) Arrays.fill(newPassword, ' ');
+            return CompletableFuture.completedFuture(null);
+        }
         return authService.changePassword(playerUuid, playerName, oldPassword, newPassword, ipHash)
                 .thenAccept(result -> platform.runTaskForPlayer(playerUuid, () -> {
                     // A disconnect-and-reconnect under the same UUID while this was hashing must
                     // not authenticate the new connection with the old one's result (audit #6).
-                    if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
+                    if (connectionToken == null || connectionToken != platform.currentConnectionToken(playerUuid)) return;
                     if (result == AuthResult.SUCCESS) {
                         platform.getRestrictionAdapter().setPlayerAuthenticated(playerUuid);
                         clearAuthenticationTimeout(playerUuid);
@@ -211,23 +223,46 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                     message(playerUuid, "messages.must-auth", "&cYou are not authenticated!")));
             return CompletableFuture.completedFuture(null);
         }
-        return authService.revokeSavedSessions(playerUuid)
-                .whenComplete((ignored, throwable) -> platform.runTaskForPlayer(playerUuid, () -> {
-                    platform.getRestrictionAdapter().setPlayerUnauthenticated(playerUuid, null);
-                    if (authenticationTimeoutService != null) {
-                        authenticationTimeoutService.start(playerUuid);
-                    }
-                    String key = throwable == null ? "messages.logged-out" : "messages.error";
-                    platform.sendMessage(playerUuid, message(playerUuid, key));
-                }));
+        Object token = platform.currentConnectionToken(playerUuid);
+        if (token == null) return CompletableFuture.completedFuture(null);
+        return authService.revokeSavedSessions(playerUuid).handle((ignored, error) -> {
+            if (error != null) logFailure("Logout command", error);
+            platform.runTaskForPlayer(playerUuid, () -> {
+                if (token != platform.currentConnectionToken(playerUuid)) return;
+                clearPendingLogin(playerUuid);
+                platform.getRestrictionAdapter().setPlayerUnauthenticated(playerUuid, null);
+                if (authenticationTimeoutService != null) authenticationTimeoutService.start(playerUuid);
+                platform.sendMessage(playerUuid, message(playerUuid,
+                        error == null ? "messages.logged-out" : "messages.error"));
+            });
+            return null;
+        });
     }
 
     /** A login that passed the password step and now waits for an authenticator code. */
     private record PendingTwoFactor(Object connectionToken, Instant expiresAt) { }
 
     private static final java.time.Duration TWO_FACTOR_WINDOW = java.time.Duration.ofMinutes(5);
-    private final java.util.concurrent.ConcurrentMap<UUID, PendingTwoFactor> pendingTwoFactor =
-            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.LinkedHashMap<UUID, PendingTwoFactor> pendingTwoFactor = new java.util.LinkedHashMap<>();
+
+    private synchronized void rememberPendingLogin(UUID uuid, Object token) {
+        pendingTwoFactor.putLast(uuid, new PendingTwoFactor(token, Instant.now().plus(TWO_FACTOR_WINDOW)));
+        if (pendingTwoFactor.size() > 10_000) pendingTwoFactor.pollFirstEntry();
+    }
+
+    private synchronized PendingTwoFactor pendingLogin(UUID uuid) {
+        PendingTwoFactor pending = pendingTwoFactor.get(uuid);
+        if (pending != null && !Instant.now().isBefore(pending.expiresAt())) {
+            pendingTwoFactor.remove(uuid);
+            return null;
+        }
+        return pending;
+    }
+
+    @Override
+    public synchronized void clearPendingLogin(UUID uuid) {
+        pendingTwoFactor.remove(uuid);
+    }
 
     @Override
     public CompletableFuture<Void> executeTwoFactor(UUID playerUuid, String playerName, String[] args, String ipAddress) {
@@ -235,24 +270,24 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
         if (twoFactor == null) {
             return replyTo(playerUuid, "messages.two-factor-unavailable");
         }
-        pendingTwoFactor.values().removeIf(pending -> pending.expiresAt().isBefore(Instant.now()));
         boolean authenticated = platform.getRestrictionAdapter().isAuthenticated(playerUuid);
         String first = args.length == 0 ? "" : args[0].toLowerCase(Locale.ROOT);
         byte[] ipHash = ipHashService.hashIp(ipAddress);
 
         if (!authenticated) {
             // Before login the only thing /2fa does is take the code of a login that passed its password.
-            PendingTwoFactor pending = pendingTwoFactor.get(playerUuid);
+            PendingTwoFactor pending = pendingLogin(playerUuid);
             if (args.length != 1 || pending == null
-                    || !Objects.equals(pending.connectionToken(), platform.currentConnectionToken(playerUuid))) {
+                    || pending.connectionToken() != platform.currentConnectionToken(playerUuid)) {
                 return replyTo(playerUuid, args.length == 0 ? "messages.two-factor-usage" : "messages.two-factor-nothing-to-verify");
             }
             Object connectionToken = pending.connectionToken();
             return twoFactor.verifyLogin(playerUuid, args[0], ipHash)
                     .thenAccept(outcome -> platform.runTaskForPlayer(playerUuid, () -> {
-                        if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
+                        if (connectionToken == null || connectionToken != platform.currentConnectionToken(playerUuid)) return;
                         if (outcome.status() == TwoFactorService.Status.OK) {
-                            pendingTwoFactor.remove(playerUuid);
+                            if (pendingLogin(playerUuid) != pending) return;
+                            clearPendingLogin(playerUuid);
                             platform.getRestrictionAdapter().setPlayerAuthenticated(playerUuid);
                             clearAuthenticationTimeout(playerUuid);
                             platform.sendMessage(playerUuid, message(playerUuid, "messages.login-success"));
@@ -287,7 +322,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
             case "status", "" -> {
                 return twoFactor.getStatus(playerUuid)
                         .thenAccept(status -> platform.runTaskForPlayer(playerUuid, () -> {
-                            if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
+                            if (connectionToken == null || connectionToken != platform.currentConnectionToken(playerUuid)) return;
                             if (!status.enabled()) {
                                 platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-status-off"));
                                 return;
@@ -310,7 +345,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
             return replyTo(playerUuid, "messages.two-factor-usage");
         }
         return result.thenAccept(outcome -> platform.runTaskForPlayer(playerUuid, () -> {
-                    if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
+                    if (connectionToken == null || connectionToken != platform.currentConnectionToken(playerUuid)) return;
                     if (outcome.status() != TwoFactorService.Status.OK) {
                         platform.sendMessage(playerUuid, message(playerUuid, twoFactorKey(outcome.status())));
                     } else if ("enable".equals(first)) {
@@ -386,7 +421,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                     .handle((ignored, throwable) -> {
                         if (throwable != null) logFailure("Sessions command", throwable);
                         platform.runTaskForPlayer(playerUuid, () -> {
-                            if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
+                            if (connectionToken == null || connectionToken != platform.currentConnectionToken(playerUuid)) return;
                             platform.sendMessage(playerUuid,
                                     throwable == null
                                             ? message(playerUuid, "messages.sessions-revoked",
@@ -400,7 +435,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                 .handle((summary, throwable) -> {
                     if (throwable != null) logFailure("Sessions command", throwable);
                     platform.runTaskForPlayer(playerUuid, () -> {
-                        if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
+                        if (connectionToken == null || connectionToken != platform.currentConnectionToken(playerUuid)) return;
                         if (throwable != null) {
                             platform.sendMessage(playerUuid, message(playerUuid, "messages.error"));
                             return;
@@ -436,6 +471,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
     @Override
     public void revokeAuthentication(UUID playerUuid, String messageKey, String fallbackMessage) {
         if (playerUuid == null) return;
+        clearPendingLogin(playerUuid);
         platform.runTaskForPlayer(playerUuid, () -> {
             if (!platform.isPlayerOnline(playerUuid)) return;
             platform.getRestrictionAdapter().setPlayerUnauthenticated(playerUuid, null);

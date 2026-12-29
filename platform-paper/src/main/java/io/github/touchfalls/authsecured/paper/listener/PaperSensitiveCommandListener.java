@@ -48,18 +48,26 @@ public final class PaperSensitiveCommandListener implements Listener {
             return;
         }
 
-        PluginCommand command = resolvePasswordCommand(parsed.label());
+        PluginCommand command = parsed.namespaced()
+                ? plugin.getCommand(declaredPasswordLabels(plugin.getDescription().getCommands())
+                        .getOrDefault(parsed.label(), parsed.label()))
+                : resolvePasswordCommand(parsed.label());
         if (command == null) {
-            blockUnavailableAliasBeforeLogin(event, parsed.label());
+            if (parsed.namespaced()) {
+                event.setMessage("/" + parsed.label() + " [REDACTED]");
+                event.setCancelled(true);
+            } else {
+                blockUnavailableAliasBeforeLogin(event, parsed.label());
+            }
             return;
         }
+        event.setMessage("/" + parsed.label() + " [REDACTED]");
+        event.setCancelled(true);
         CommandExecutor executor = command.getExecutor();
         if (executor == null) {
             return;
         }
 
-        event.setMessage("/" + parsed.label() + " [REDACTED]");
-        event.setCancelled(true);
         if (!isAllowedBeforeLogin(event.getPlayer(), parsed.label())) {
             @SuppressWarnings("deprecation")
             String locale = event.getPlayer().getLocale();
@@ -150,10 +158,13 @@ public final class PaperSensitiveCommandListener implements Listener {
         String[] parts = body.split("\\s+");
         String label = parts[0].toLowerCase(Locale.ROOT);
         int namespace = label.indexOf(':');
-        if (namespace >= 0) label = label.substring(namespace + 1);
-        return new ParsedCommand(label, Arrays.copyOfRange(parts, 1, parts.length));
+        if (namespace >= 0) {
+            if (!label.startsWith("authsecured:")) return null;
+            label = label.substring(namespace + 1);
+        }
+        return new ParsedCommand(label, Arrays.copyOfRange(parts, 1, parts.length), namespace >= 0);
     }
 
-    record ParsedCommand(String label, String[] arguments) {
+    record ParsedCommand(String label, String[] arguments, boolean namespaced) {
     }
 }

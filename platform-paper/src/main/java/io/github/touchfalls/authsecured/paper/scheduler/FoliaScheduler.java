@@ -14,9 +14,9 @@ final class FoliaScheduler implements PaperScheduler {
     }
 
     @Override
-    public void schedule(Player player, Runnable task) {
+    public void schedule(Player player, Runnable task, Runnable retired) {
         // A player who has left retires their scheduler; there is nothing left to update then.
-        player.getScheduler().run(plugin, scheduledTask -> task.run(), null);
+        if (player.getScheduler().run(plugin, scheduledTask -> task.run(), retired) == null) retired.run();
     }
 
     @Override

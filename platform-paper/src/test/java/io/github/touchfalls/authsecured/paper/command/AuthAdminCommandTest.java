@@ -31,7 +31,7 @@ class AuthAdminCommandTest {
         when(notifier.test(List.of(Channel.TELEGRAM))).thenReturn(CompletableFuture.completedFuture(
                 List.of(new Result(Channel.TELEGRAM, Status.DISABLED, 0))));
 
-        CommandSender sender = mock(CommandSender.class);
+        CommandSender sender = mock(org.bukkit.command.ConsoleCommandSender.class);
         when(sender.hasPermission("authsecured.admin.doctor")).thenReturn(true);
         PaperScheduler scheduler = mock(PaperScheduler.class);
         doAnswer(call -> {
@@ -150,7 +150,7 @@ class AuthAdminCommandTest {
         when(config.getMessage(eq("messages.no-permission"), anyString())).thenReturn("permission denied");
         when(config.getMessage(eq("messages.admin-account-not-found"), anyString())).thenReturn("not found");
 
-        CommandSender sender = mock(CommandSender.class);
+        CommandSender sender = mock(org.bukkit.command.ConsoleCommandSender.class);
         when(sender.hasPermission("authsecured.admin.status")).thenReturn(true);
         PaperScheduler scheduler = mock(PaperScheduler.class);
         doAnswer(call -> {
@@ -171,5 +171,15 @@ class AuthAdminCommandTest {
         command.onCommand(sender, null, "authadmin", new String[]{"info", "Steve"});
         verify(accounts).findByUsernameNormalized("steve");
         verify(sender).sendMessage("not found");
+    }
+
+    @Test
+    void commandBlocksAndProxiedOperatorsHaveNoAdminCommands() {
+        var command = new AuthAdminCommand(mock(DependencyContainer.class), null, mock(PaperScheduler.class));
+        for (CommandSender sender : List.of(mock(org.bukkit.command.BlockCommandSender.class),
+                mock(org.bukkit.command.ProxiedCommandSender.class))) {
+            when(sender.hasPermission("authsecured.admin")).thenReturn(true);
+            assertEquals(List.of(), command.onTabComplete(sender, null, "authadmin", new String[]{""}));
+        }
     }
 }

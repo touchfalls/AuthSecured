@@ -13,8 +13,6 @@ CREATE TABLE IF NOT EXISTS accounts (
     password_changed_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_accounts_uuid ON accounts(uuid);
-CREATE INDEX IF NOT EXISTS idx_accounts_username_normalized ON accounts(username_normalized);
 
 CREATE TABLE IF NOT EXISTS login_attempts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

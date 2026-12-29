@@ -40,6 +40,7 @@ public abstract class ServerGamePacketListenerImplMixin {
         }
         callback.cancel();
         onServerThread(() -> {
+            if (!Float.isFinite(packet.getYRot(0)) || !Float.isFinite(packet.getXRot(0))) return;
             if (player.isPassenger()) {
                 player.stopRiding();
             }
@@ -81,7 +82,10 @@ public abstract class ServerGamePacketListenerImplMixin {
         AuthSecuredFabricMod mod = AuthSecuredFabricMod.getInstance();
         if (mod != null && mod.shouldBlockFlight(player.getUUID())) {
             callback.cancel();
-            onServerThread(() -> player.getAbilities().flying = false);
+            onServerThread(() -> {
+                player.getAbilities().flying = false;
+                player.onUpdateAbilities();
+            });
         }
     }
 
@@ -130,6 +134,7 @@ public abstract class ServerGamePacketListenerImplMixin {
         boolean swapAction = action.startsWith("SWAP_ITEM");
         if ((dropAction && restricted("restrictions.block-item-drop", true))
                 || (destroyAction && restricted("restrictions.block-block-break", true))
+                || ("STAB".equals(action) && restricted("restrictions.block-damage-dealt", true))
                 || (swapAction && restricted("restrictions.block-interactions", true))) {
             callback.cancel();
         }
@@ -144,8 +149,9 @@ public abstract class ServerGamePacketListenerImplMixin {
      * offline-mode server a connection under an operator's name could use them before logging in.
      */
     @Inject(method = {"handleSetCommandBlock", "handleSetCommandMinecart", "handleSetStructureBlock",
-            "handleSetJigsawBlock", "handleJigsawGenerate", "handleChangeDifficulty"},
-            at = @At("HEAD"), cancellable = true, require = 6)
+            "handleSetJigsawBlock", "handleJigsawGenerate", "handleChangeDifficulty", "handleLockDifficulty",
+            "handleEntityTagQuery", "handleBlockEntityTagQuery"},
+            at = @At("HEAD"), cancellable = true, require = 9)
     private void authsecured$blockOperatorTools(CallbackInfo callback) {
         if (restricted("restrictions.block-commands", true)) {
             callback.cancel();
@@ -190,7 +196,9 @@ public abstract class ServerGamePacketListenerImplMixin {
     }
 
     /** Signed commands (/msg, /me, or any command from a modified client) use a separate packet. */
-    @Inject(method = "handleSignedChatCommand", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "handleSignedChatCommand", cancellable = true,
+            at = @At(value = "INVOKE_ASSIGN", target = "Lnet/minecraft/server/network/ServerGamePacketListenerImpl;"
+                    + "unpackAndApplyLastSeen(Lnet/minecraft/network/chat/LastSeenMessages$Update;)Ljava/util/Optional;"))
     private void authsecured$blockSignedCommand(ServerboundChatCommandSignedPacket packet, CallbackInfo callback) {
         blockRestrictedCommand(packet.command(), callback);
     }

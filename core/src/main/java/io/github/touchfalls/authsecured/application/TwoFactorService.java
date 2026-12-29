@@ -90,7 +90,7 @@ public class TwoFactorService {
 
     /** Starts a setup: a new secret is stored but stays off until {@link #confirmSetup} sees a valid code. */
     public CompletableFuture<Outcome> beginSetup(UUID playerUuid) {
-        return accountRepository.findByUuid(playerUuid).thenCompose(optional -> {
+        return exclusive(playerUuid, () -> accountRepository.findByUuid(playerUuid).thenCompose(optional -> {
             if (optional.isEmpty()) return done(Status.ERROR);
             Account account = optional.get();
             return totpRepository.find(account.getId()).thenCompose(state -> {
@@ -101,9 +101,10 @@ public class TwoFactorService {
                 byte[] encrypted = totpService.encrypt(secret);
                 Arrays.fill(secret, (byte) 0);
                 return totpRepository.savePending(account.getId(), encrypted)
-                        .thenApply(v -> new Outcome(Status.OK, false, uri, base32, List.of()));
+                        .thenApply(saved -> saved ? new Outcome(Status.OK, false, uri, base32, List.of())
+                                : Outcome.of(Status.ALREADY_ENABLED));
             });
-        });
+        }));
     }
 
     public CompletableFuture<Outcome> confirmSetup(UUID playerUuid, String code, byte[] ipHash) {
@@ -114,7 +115,7 @@ public class TwoFactorService {
             if (step < 0) return recordFailure(account, ipHash);
             List<String> codes = totpService.newBackupCodes();
             List<String> hashes = codes.stream().map(totpService::hashBackupCode).toList();
-            return totpRepository.enable(account.getId(), step, hashes).thenCompose(enabled -> {
+            return totpRepository.enable(account.getId(), state.encryptedSecret(), step, hashes).thenCompose(enabled -> {
                 if (!enabled) return done(Status.NO_PENDING);
                 return securityService.logSecurityEvent(account.getId(), SecurityEventType.TWO_FACTOR_ENABLED, ipHash, "{}")
                         .thenApply(v -> new Outcome(Status.OK, false, null, null, codes));
@@ -130,7 +131,7 @@ public class TwoFactorService {
             if (step < 0) return recordFailure(account, ipHash);
             List<String> codes = totpService.newBackupCodes();
             List<String> hashes = codes.stream().map(totpService::hashBackupCode).toList();
-            return totpRepository.replaceBackupCodes(account.getId(), step, hashes).thenCompose(replaced -> {
+            return totpRepository.replaceBackupCodes(account.getId(), state.encryptedSecret(), step, hashes).thenCompose(replaced -> {
                 if (!replaced) return recordFailure(account, ipHash);
                 return securityService.logSecurityEvent(
                                 account.getId(), SecurityEventType.TWO_FACTOR_BACKUP_CODES_REGENERATED, ipHash, "{}")
@@ -146,9 +147,9 @@ public class TwoFactorService {
             return checkCode(account, state, code).thenCompose(check -> {
                 if (!check.valid()) return recordFailure(account, ipHash);
                 return totpRepository.disable(account.getId())
-                        .thenCompose(v -> securityService.logSecurityEvent(
-                                account.getId(), SecurityEventType.TWO_FACTOR_DISABLED, ipHash, "{}"))
-                        .thenApply(v -> Outcome.of(Status.OK));
+                        .thenCompose(changed -> changed ? securityService.logSecurityEvent(
+                                account.getId(), SecurityEventType.TWO_FACTOR_DISABLED, ipHash, "{}")
+                                .thenApply(v -> Outcome.of(Status.OK)) : done(Status.NOT_ENABLED));
             });
         });
     }
@@ -158,8 +159,9 @@ public class TwoFactorService {
      * authenticator is switched off along with the old password. The player can set it up again afterwards.
      */
     public CompletableFuture<Void> resetForRecovery(Long accountId) {
-        return totpRepository.disable(accountId).thenCompose(v -> securityService.logSecurityEvent(
-                accountId, SecurityEventType.TWO_FACTOR_DISABLED, null, "{\"reason\":\"administrator_reset\"}"));
+        return totpRepository.disable(accountId).thenCompose(changed -> changed ? securityService.logSecurityEvent(
+                accountId, SecurityEventType.TWO_FACTOR_DISABLED, null, "{\"reason\":\"administrator_reset\"}")
+                : CompletableFuture.completedFuture(null));
     }
 
     /** The second step of login: on a valid code the login completes exactly as after a password. */
@@ -170,7 +172,7 @@ public class TwoFactorService {
                 if (!check.valid()) return recordFailure(account, ipHash);
                 int remaining = check.usedBackupCode() ? Math.max(0, state.backupCodeHashes().size() - 1) : -1;
                 int previousFailures = Math.max(0, account.getFailedLoginAttempts());
-                return loginService.completeLogin(account, playerUuid, account.getUsernameNormalized(), ipHash)
+                return loginService.completeLogin(account, ipHash)
                         .thenApply(newAddress -> new Outcome(
                                 Status.OK, newAddress, null, null, List.of(), remaining, previousFailures));
             });
@@ -182,10 +184,14 @@ public class TwoFactorService {
         if (ipHash == null || ipHash.length == 0) return done(Status.ERROR);
         // One check per player at a time, as for passwords: the lock is read before the code is
         // compared and written after it, so parallel guesses would all pass a stale "not locked".
+        return exclusive(playerUuid, () -> checkedAccount(playerUuid, ipHash, action));
+    }
+
+    private CompletableFuture<Outcome> exclusive(UUID playerUuid, java.util.function.Supplier<CompletableFuture<Outcome>> work) {
         if (!inFlight.add(playerUuid)) return done(Status.RATE_LIMITED);
         CompletableFuture<Outcome> result;
         try {
-            result = checkedAccount(playerUuid, ipHash, action);
+            result = work.get();
         } catch (RuntimeException exception) {
             result = CompletableFuture.failedFuture(exception);
         }
@@ -223,7 +229,7 @@ public class TwoFactorService {
     private CompletableFuture<CodeCheck> checkCode(Account account, TotpRepository.State state, String code) {
         long step = matchingTotpStep(state.encryptedSecret(), code, state.lastStep());
         if (step >= 0) {
-            return totpRepository.useStep(account.getId(), step)
+            return totpRepository.useStep(account.getId(), state.encryptedSecret(), step)
                     .thenApply(valid -> new CodeCheck(valid, false));
         }
         if (code == null || code.isBlank()) return CompletableFuture.completedFuture(new CodeCheck(false, false));

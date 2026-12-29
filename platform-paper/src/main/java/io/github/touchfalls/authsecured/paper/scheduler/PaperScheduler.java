@@ -26,7 +26,11 @@ public interface PaperScheduler {
     }
 
     /** Runs the task on the player's thread next tick; on Folia it is dropped if the player has left. */
-    void schedule(Player player, Runnable task);
+    default void schedule(Player player, Runnable task) {
+        schedule(player, task, () -> {});
+    }
+
+    void schedule(Player player, Runnable task, Runnable retired);
 
     /** Runs the task right away if this thread owns the player, otherwise like {@link #schedule(Player, Runnable)}. */
     void runOrSchedule(Player player, Runnable task);

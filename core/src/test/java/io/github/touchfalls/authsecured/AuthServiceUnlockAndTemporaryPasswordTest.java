@@ -84,12 +84,15 @@ class AuthServiceUnlockAndTemporaryPasswordTest {
                 .thenReturn(CompletableFuture.completedFuture(null));
         UUID admin = UUID.randomUUID();
 
-        AuthService service = new AuthService(mock(RegistrationService.class), mock(LoginService.class),
+        LoginService login = mock(LoginService.class);
+        when(login.clearRateLimit("player")).thenReturn(CompletableFuture.completedFuture(null));
+        AuthService service = new AuthService(mock(RegistrationService.class), login,
                 mock(PasswordService.class), sessions, security, accounts);
 
         assertEquals(Optional.of(uuid), service.unregisterAccount("Player", admin).join());
         assertEquals(Optional.empty(), service.unregisterAccount("missing", admin).join());
         verify(sessions).revokeAllSessionsForAccount(account.getId());
+        verify(login).clearRateLimit("player");
         // Deleting an account used to leave no trace of who did it, or that it happened at all.
         verify(security).logSecurityEvent(null, SecurityEventType.ADMIN_ACTION, null,
                 "{\"actor\":\"" + admin + "\",\"unregistered\":\"player\"}");

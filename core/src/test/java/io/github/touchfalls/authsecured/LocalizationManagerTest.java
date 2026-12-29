@@ -35,7 +35,6 @@ class LocalizationManagerTest {
         @Override public void info(String message) {}
         @Override public void warning(String message) {}
         @Override public void severe(String message) {}
-        @Override public void severe(String message, Throwable throwable) {}
     };
 
     @BeforeEach

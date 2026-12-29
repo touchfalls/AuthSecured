@@ -3,6 +3,7 @@ messages:
   login-prompt: "&eПожалуйста, войдите в игру: &b/login <пароль>"
   register-prompt: "&eПожалуйста, зарегистрируйтесь: &b/register <пароль> <повторПароля>"
   login-usage: "&cИспользование: /login <пароль>"
+  sessions-usage: "&cИспользование: /sessions [revoke]"
   register-usage: "&cИспользование: /register <пароль> <повторПароля>"
   changepass-usage: "&cИспользование: /changepassword <старыйПароль> <новыйПароль>"
   changepass-login-first: "&cСначала войдите через /login <пароль>, затем меняйте пароль."

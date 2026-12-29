@@ -1,5 +1,9 @@
 package io.github.touchfalls.authsecured.paper.listener;
 
+import org.bukkit.event.entity.EntityTargetEvent;
+import org.bukkit.event.vehicle.VehicleDamageEvent;
+import org.bukkit.event.vehicle.VehicleDestroyEvent;
+import org.bukkit.event.hanging.HangingBreakByEntityEvent;
 import io.github.touchfalls.authsecured.infrastructure.config.ConfigManager;
 import io.github.touchfalls.authsecured.paper.player.PlayerRestrictionManager;
 import org.bukkit.Location;
@@ -211,5 +215,47 @@ public class PlayerAuthRestrictionListener implements Listener {
                 event.setCancelled(true);
             }
         }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onTeleportComplete(PlayerTeleportEvent event) {
+        if (event.getTo() != null && isFrozen(event.getPlayer())) {
+            restrictionManager.updateAnchor(event.getPlayer().getUniqueId(), event.getTo());
+        }
+    }
+
+    private boolean blocked(org.bukkit.entity.Entity entity, String setting) {
+        return entity instanceof Player player && !restrictionManager.isAuthenticated(player.getUniqueId())
+                && configManager.getBoolean("restrictions." + setting, true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onVehicleDamage(VehicleDamageEvent event) {
+        if (blocked(event.getAttacker(), "block-damage-dealt")) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onVehicleDestroy(VehicleDestroyEvent event) {
+        if (blocked(event.getAttacker(), "block-damage-dealt")) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onHangingBreak(HangingBreakByEntityEvent event) {
+        if (blocked(event.getRemover(), "block-block-break")) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onBookEdit(PlayerEditBookEvent event) {
+        if (blocked(event.getPlayer(), "block-interactions")) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onArrowPickup(PlayerPickupArrowEvent event) {
+        if (blocked(event.getPlayer(), "block-item-pickup")) event.setCancelled(true);
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onTarget(EntityTargetEvent event) {
+        if (blocked(event.getTarget(), "block-damage-taken")) event.setCancelled(true);
     }
 }

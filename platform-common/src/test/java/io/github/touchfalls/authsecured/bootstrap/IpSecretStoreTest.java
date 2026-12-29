@@ -81,4 +81,14 @@ class IpSecretStoreTest {
         assertThrows(IllegalStateException.class,
                 () -> IpSecretStore.loadOrCreate(dataDirectory.toFile(), "", logger));
     }
+
+    @Test
+    void concurrentStartsUseOneCompleteKey() {
+        var starts = java.util.stream.IntStream.range(0, 8).mapToObj(i ->
+                java.util.concurrent.CompletableFuture.supplyAsync(() ->
+                        IpSecretStore.loadOrCreate(dataDirectory.toFile(), "", logger).value())).toList();
+        String key = starts.getFirst().join();
+        assertEquals(64, key.length());
+        starts.forEach(start -> assertEquals(key, start.join()));
+    }
 }

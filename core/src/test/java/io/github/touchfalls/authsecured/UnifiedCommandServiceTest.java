@@ -57,7 +57,6 @@ class UnifiedCommandServiceTest {
         @Override public void info(String message) {}
         @Override public void warning(String message) {}
         @Override public void severe(String message) {}
-        @Override public void severe(String message, Throwable throwable) {}
     };
 
     @BeforeEach
@@ -66,6 +65,7 @@ class UnifiedCommandServiceTest {
         platform = mock(AuthPlatform.class);
         restrictionAdapter = mock(PlayerRestrictionAdapter.class);
 
+        when(platform.currentConnectionToken(any())).thenReturn(new Object());
         when(platform.getRestrictionAdapter()).thenReturn(restrictionAdapter);
         doAnswer(invocation -> {
             Runnable task = invocation.getArgument(0);
@@ -483,5 +483,18 @@ class UnifiedCommandServiceTest {
         commandExecutor.executeTwoFactor(playerUuid, "Steve", new String[]{"enable"}, "127.0.0.1").join();
 
         verify(platform).sendCopyableMessage(eq(playerUuid), contains("phone:"), eq(uri));
+    }
+
+    @Test
+    void delayedLogoutCannotRestrictReplacementConnection() {
+        UUID uuid = UUID.randomUUID();
+        when(restrictionAdapter.isAuthenticated(uuid)).thenReturn(true);
+        var pending = new CompletableFuture<Void>();
+        when(authService.revokeSavedSessions(uuid)).thenReturn(pending);
+        var result = commandExecutor.executeLogout(uuid);
+        when(platform.currentConnectionToken(uuid)).thenReturn(new Object());
+        pending.complete(null);
+        result.join();
+        verify(restrictionAdapter, never()).setPlayerUnauthenticated(any(), any());
     }
 }

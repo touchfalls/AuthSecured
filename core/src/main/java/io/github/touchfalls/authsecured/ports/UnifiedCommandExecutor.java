@@ -13,6 +13,7 @@ public interface UnifiedCommandExecutor {
     CompletableFuture<Void> executeChangePassword(UUID playerUuid, String playerName, char[] oldPassword,
                                                   char[] newPassword, String ipAddress);
     CompletableFuture<Void> executeLogout(UUID playerUuid);
+    void clearPendingLogin(UUID playerUuid);
     void executeAuthStatus(UUID playerUuid);
 
     /**

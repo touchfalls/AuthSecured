@@ -3,6 +3,7 @@ messages:
   login-prompt: "&ePlease log in using &b/login <password>"
   register-prompt: "&ePlease register using &b/register <password> <confirmPassword>"
   login-usage: "&cUsage: /login <password>"
+  sessions-usage: "&cUsage: /sessions [revoke]"
   register-usage: "&cUsage: /register <password> <confirmPassword>"
   changepass-usage: "&cUsage: /changepassword <oldPassword> <newPassword>"
   changepass-login-first: "&cLog in with /login <password> before changing your password."

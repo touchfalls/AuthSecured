@@ -10,7 +10,8 @@ import net.md_5.bungee.api.chat.HoverEvent;
 import net.md_5.bungee.api.chat.TextComponent;
 import net.md_5.bungee.api.chat.hover.content.Text;
 import org.bukkit.Bukkit;
-import org.bukkit.OfflinePlayer;
+import org.bukkit.command.RemoteConsoleCommandSender;
+import io.github.touchfalls.authsecured.util.FailureDiagnostics;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.ConsoleCommandSender;
@@ -191,7 +192,7 @@ public final class AuthAdminCommand implements TabExecutor {
                     "&cUsage: /authadmin resetpassword <player>"));
             return;
         }
-        if (!(sender instanceof Player)) {
+        if (!(sender instanceof Player player)) {
             // The console and RCON senders write sendMessage() to the server log;
             // only an in-game sender can receive the password without logging it.
             sender.sendMessage(message(sender, "messages.admin-reset-console-blocked",
@@ -199,18 +200,26 @@ public final class AuthAdminCommand implements TabExecutor {
                             + "the password without writing it to the server log."));
             return;
         }
-        operations.issueTemporaryPassword(args[1], actor(sender)).whenComplete((reset, error) ->
-                scheduler.schedule(sender, () -> {
+        operations.issueTemporaryPassword(args[1], actor(sender)).whenComplete((reset, error) -> {
+            Runnable cleanup = () -> { if (reset != null) reset.destroy(); };
+            try {
+                scheduler.schedule(player, () -> {
                     if (error != null) {
                         sender.sendMessage(message(sender, "messages.admin-reset-failed",
                                 "&cTemporary password creation failed. Check the server log."));
-                        plugin.getLogger().severe("Temporary password creation failed for " + args[1]);
+                        plugin.getLogger().severe("Temporary password creation failed (" + FailureDiagnostics.causeTypes(error) + ")");
                     } else if (reset == null) {
                         sender.sendMessage(message(sender, "messages.admin-account-not-found", "&cAccount not found."));
                     } else {
-                        deliverTemporaryPassword(sender, args[1], reset);
+                        if (hasPermission(sender, "resetpassword")) deliverTemporaryPassword(sender, args[1], reset);
+                        else cleanup.run();
                     }
-                }));
+                }, cleanup);
+            } catch (RuntimeException failure) {
+                cleanup.run();
+                throw failure;
+            }
+        });
     }
 
     private void deliverTemporaryPassword(CommandSender sender, String target, TemporaryPasswordReset reset) {
@@ -259,7 +268,7 @@ public final class AuthAdminCommand implements TabExecutor {
                     if (error != null) {
                         sender.sendMessage(message(sender, "messages.admin-operation-failed",
                                 "&cOperation failed. Check the server log."));
-                        plugin.getLogger().severe("AuthSecured admin operation failed: " + usage);
+                        plugin.getLogger().severe("AuthSecured admin operation failed: " + usage + " (" + FailureDiagnostics.causeTypes(error) + ")");
                     } else {
                         sender.sendMessage(Boolean.TRUE.equals(success)
                                 ? message(sender, successKey, successFallback)
@@ -273,7 +282,7 @@ public final class AuthAdminCommand implements TabExecutor {
             if (error != null) {
                 sender.sendMessage(message(sender, "messages.admin-operation-failed",
                         "&cOperation failed. Check the server log."));
-                plugin.getLogger().severe("AuthSecured administrative query failed.");
+                plugin.getLogger().severe("AuthSecured administrative query failed (" + FailureDiagnostics.causeTypes(error) + ").");
             } else {
                 lines.forEach(sender::sendMessage);
             }
@@ -281,6 +290,8 @@ public final class AuthAdminCommand implements TabExecutor {
     }
 
     private boolean hasPermission(CommandSender sender, String operation) {
+        if (!(sender instanceof Player || sender instanceof ConsoleCommandSender
+                || sender instanceof RemoteConsoleCommandSender)) return false;
         if (sender instanceof Player player && !isPlayerAuthenticated(player)) {
             return false;
         }
@@ -332,7 +343,7 @@ public final class AuthAdminCommand implements TabExecutor {
 
     private static List<String> playerNames() {
         List<String> names = new ArrayList<>();
-        for (OfflinePlayer player : Bukkit.getOfflinePlayers()) {
+        for (Player player : Bukkit.getOnlinePlayers()) {
             if (player.getName() != null) names.add(player.getName());
         }
         return names;

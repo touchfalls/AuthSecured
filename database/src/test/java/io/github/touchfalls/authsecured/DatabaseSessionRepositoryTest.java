@@ -4,7 +4,7 @@ import io.github.touchfalls.authsecured.domain.session.Session;
 import io.github.touchfalls.authsecured.domain.account.Account;
 import io.github.touchfalls.authsecured.infrastructure.database.DatabaseManager;
 import io.github.touchfalls.authsecured.infrastructure.database.DatabaseSessionRepository;
-import io.github.touchfalls.authsecured.infrastructure.database.SqliteAccountRepository;
+import io.github.touchfalls.authsecured.infrastructure.database.DatabaseAccountRepository;
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -33,7 +33,6 @@ class DatabaseSessionRepositoryTest {
         @Override public void info(String message) {}
         @Override public void warning(String message) {}
         @Override public void severe(String message) {}
-        @Override public void severe(String message, Throwable throwable) {}
     };
 
     @BeforeEach
@@ -54,17 +53,16 @@ class DatabaseSessionRepositoryTest {
     @DisplayName("Verify session creation, lookup by UUID, and revocation")
     void testSessionLifecycle() {
         UUID playerUuid = UUID.randomUUID();
-        Long accountId = new SqliteAccountRepository(databaseManager.getDataSource(),
-                databaseManager.getDbExecutor()).save(Account.createNew(
+        Long accountId = new DatabaseAccountRepository(databaseManager).save(Account.createNew(
                 playerUuid, "SessionUser", "sessionuser", "hash"), null).join().getId();
         Session session = Session.create(accountId, playerUuid, "server-1", 1800);
 
         // Save session
         repository.save(session).join();
-        assertEquals(playerUuid, repository.findById(session.getId()).join().orElseThrow().getPlayerUuid());
+        assertEquals(playerUuid, repository.findActiveByPlayerUuid(playerUuid).join().orElseThrow().getPlayerUuid());
 
         // Revoke session
-        repository.revoke(session.getId()).join();
+        repository.revokeAllForAccount(accountId).join();
 
         // Verify session is no longer active
         Optional<Session> revoked = repository.findActiveByPlayerUuid(playerUuid).join();
@@ -75,8 +73,7 @@ class DatabaseSessionRepositoryTest {
     @DisplayName("Counts only valid sessions of the account")
     void countsActiveSessionsOfTheAccount() {
         UUID playerUuid = UUID.randomUUID();
-        Long accountId = new SqliteAccountRepository(databaseManager.getDataSource(),
-                databaseManager.getDbExecutor()).save(Account.createNew(
+        Long accountId = new DatabaseAccountRepository(databaseManager).save(Account.createNew(
                 playerUuid, "CountUser", "countuser", "hash"), null).join().getId();
         Session first = Session.create(accountId, playerUuid, "server-1", 1800);
         Session second = Session.create(accountId, playerUuid, "server-2", 1800);
@@ -87,16 +84,15 @@ class DatabaseSessionRepositoryTest {
 
         assertEquals(2, repository.countActiveByPlayerUuid(playerUuid).join());
 
-        repository.revoke(first.getId()).join();
-        assertEquals(1, repository.countActiveByPlayerUuid(playerUuid).join());
+        repository.revokeAllForAccount(accountId).join();
+        assertEquals(0, repository.countActiveByPlayerUuid(playerUuid).join());
         assertEquals(0, repository.countActiveByPlayerUuid(UUID.randomUUID()).join());
     }
 
     @Test
     void restoreMatchesTheAddressAmongAllSessionsAndSkipsSuspendedAccounts() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Long accountId = new SqliteAccountRepository(databaseManager.getDataSource(),
-                databaseManager.getDbExecutor()).save(Account.createNew(
+        Long accountId = new DatabaseAccountRepository(databaseManager).save(Account.createNew(
                 playerUuid, "RestoreUser", "restoreuser", "hash"), null).join().getId();
         byte[] home = {1, 1};
         byte[] cafe = {2, 2};
@@ -135,16 +131,9 @@ class DatabaseSessionRepositoryTest {
     }
 
     @Test
-    void deleteAllClosesConnectionsAndRemovesStoredSessions() {
-        repository.deleteAll().join();
-        assertEquals(0, databaseManager.getActiveConnections());
-    }
-
-    @Test
     void removesExpiredSessions() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Long accountId = new SqliteAccountRepository(databaseManager.getDataSource(),
-                databaseManager.getDbExecutor()).save(Account.createNew(
+        Long accountId = new DatabaseAccountRepository(databaseManager).save(Account.createNew(
                 playerUuid, "ExpiredUser", "expireduser", "hash"), null).join().getId();
         repository.save(new Session(UUID.randomUUID(), accountId, playerUuid, null, "server",
                 Instant.now().minusSeconds(120), Instant.now().minusSeconds(60), null)).join();
@@ -158,10 +147,9 @@ class DatabaseSessionRepositoryTest {
     }
 
     @Test
-    void extendActiveMovesOnlyStillValidSessions() {
+    void extendActiveMovesOnlyStillValidSessions() throws Exception {
         UUID playerUuid = UUID.randomUUID();
-        Long accountId = new SqliteAccountRepository(databaseManager.getDataSource(),
-                databaseManager.getDbExecutor()).save(Account.createNew(
+        Long accountId = new DatabaseAccountRepository(databaseManager).save(Account.createNew(
                 playerUuid, "ExtendUser", "extenduser", "hash"), null).join().getId();
         Instant now = Instant.now();
         Session active = new Session(UUID.randomUUID(), accountId, playerUuid, null, "server",
@@ -177,14 +165,43 @@ class DatabaseSessionRepositoryTest {
         Instant extendedUntil = now.plusSeconds(3_600);
         repository.extendActive(List.of(playerUuid, UUID.randomUUID()), extendedUntil).join();
 
-        assertEquals(extendedUntil, repository.findById(active.getId()).join().orElseThrow().getExpiresAt());
-        assertEquals(expired.getExpiresAt(), repository.findById(expired.getId()).join().orElseThrow().getExpiresAt());
-        assertEquals(revoked.getExpiresAt(), repository.findById(revoked.getId()).join().orElseThrow().getExpiresAt());
+        assertEquals(extendedUntil, repository.findActiveByPlayerUuid(playerUuid).join().orElseThrow().getExpiresAt());
+        try (Connection connection = databaseManager.getDataSource().getConnection();
+             var statement = connection.prepareStatement("SELECT expires_at FROM sessions WHERE id = ?")) {
+            for (Session unchanged : List.of(expired, revoked)) {
+                statement.setString(1, unchanged.getId().toString());
+                try (ResultSet row = statement.executeQuery()) {
+                    assertTrue(row.next());
+                    assertEquals(unchanged.getExpiresAt(), Instant.parse(row.getString(1)));
+                }
+            }
+        }
     }
 
     @Test
     void databaseWorkRunsOnNamedThreads() throws Exception {
         String thread = databaseManager.getDbExecutor().submit(() -> Thread.currentThread().getName()).get();
         assertTrue(thread.startsWith("authsecured-database-"), thread);
+    }
+
+    @Test
+    void migrationAndNewWritesOrderFractionalSecondsCorrectly() throws Exception {
+        UUID uuid = UUID.randomUUID();
+        Long id = new DatabaseAccountRepository(databaseManager)
+                .save(Account.createNew(uuid, "Dates", "dates", "hash"), null).join().getId();
+        Instant whole = Instant.parse("2026-01-01T00:00:00Z");
+        Instant expiry = Instant.now().plusSeconds(60);
+        Session first = new Session(UUID.randomUUID(), id, uuid, null, "server", whole, expiry, null);
+        Session later = new Session(UUID.randomUUID(), id, uuid, null, "server", whole.plusMillis(500), expiry, null);
+        repository.save(first).join();
+        repository.save(later).join();
+        assertEquals(later.getId(), repository.findActiveByPlayerUuid(uuid).join().orElseThrow().getId());
+        try (Connection conn = databaseManager.getDataSource().getConnection(); Statement sql = conn.createStatement()) {
+            sql.executeUpdate("UPDATE sessions SET created_at = replace(created_at, '.000000000Z', 'Z')");
+            sql.executeUpdate("UPDATE sessions SET created_at = replace(created_at, '.500000000Z', '.500Z')");
+            sql.executeUpdate("UPDATE authsecured_schema_version SET version = 6");
+        }
+        databaseManager.runMigrations();
+        assertEquals(later.getId(), repository.findActiveByPlayerUuid(uuid).join().orElseThrow().getId());
     }
 }

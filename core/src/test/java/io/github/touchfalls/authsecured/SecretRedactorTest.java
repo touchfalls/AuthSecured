@@ -10,6 +10,7 @@ class SecretRedactorTest {
 
     @Test
     void redactsAllPlayerPasswordCommandArguments() {
+        assertEquals("/login [REDACTED]", SecretRedactor.redactCommand(" /  login secret"));
         assertEquals("login [REDACTED]", SecretRedactor.redactCommand("login hunter2"));
         assertEquals("/register [REDACTED] [REDACTED]",
                 SecretRedactor.redactCommand("/register one two"));

@@ -133,6 +133,9 @@ public class AuthService {
                                                         new IllegalStateException("Account update failed")))
                                         .thenCompose(v -> sessionService.revokeAllSessionsForAccount(account.getId()))
                                         .thenCompose(v -> securityService.logSecurityEvent(account.getId(), SecurityEventType.PASSWORD_CHANGE, ipHash, "{}"))
+                                        .thenCompose(v -> account.isPasswordChangeRequired()
+                                                ? loginService.startSession(account, ipHash)
+                                                : CompletableFuture.completedFuture(false))
                                         .thenApply(v -> AuthResult.SUCCESS);
                             });
                 }).exceptionally(ex -> {
@@ -187,11 +190,6 @@ public class AuthService {
                 });
     }
 
-    public CompletableFuture<Boolean> isPasswordChangeRequired(UUID playerUuid) {
-        return accountRepository.findByUuid(playerUuid)
-                .thenApply(account -> account.map(Account::isPasswordChangeRequired).orElse(false));
-    }
-
     public CompletableFuture<Boolean> isRegistered(UUID playerUuid) {
         return accountRepository.findByUuid(playerUuid).thenApply(Optional::isPresent);
     }
@@ -224,6 +222,7 @@ public class AuthService {
                                 if (deleted) {
                                     // The account row is gone, so the event carries its name instead of its id.
                                     return sessionService.revokeAllSessionsForAccount(account.getId())
+                                            .thenCompose(v -> loginService.clearRateLimit(normalized))
                                             .thenCompose(v -> securityService.logSecurityEvent(null,
                                                     SecurityEventType.ADMIN_ACTION, null,
                                                     actorMetadata(actor, account.getUsernameNormalized())))

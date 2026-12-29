@@ -1,4 +1,4 @@
-# AuthSecured 1.4.0
+# AuthSecured 1.4.1
 
 AuthSecured is one authentication codebase delivered as either a server plugin
 or a Fabric server mod. It supports Minecraft 1.21 through the current stable
@@ -6,9 +6,9 @@ release, 26.4.1.
 
 ## Platforms
 
-- Paper, Purpur, Folia, Spigot, and Leaf: install `authsecured-paper-1.4.0.jar`
+- Paper, Purpur, Folia, Spigot, and Leaf: install `authsecured-paper-1.4.1.jar`
   in `plugins/`.
-- Fabric: install `authsecured-fabric-1.4.0+mc26.x.jar` for any `26.x` release
+- Fabric: install `authsecured-fabric-1.4.1+mc26.x.jar` for any `26.x` release
   (`26.1`–`26.4.1`), or the exact `+mc1.21.1` / `+mc1.21.11` JAR in `mods/`,
   together with the matching Fabric API release.
 - Minecraft 1.21.x requires Java 21. Minecraft 26.x requires Java 25 or newer.
@@ -53,8 +53,8 @@ select Java 21 for Paper / Minecraft 1.21.x and Java 25-compatible bytecode for 
 
 This runs every unit/integration test and builds:
 
-- `build/libs/authsecured-paper-1.4.0.jar`
-- `build/libs/authsecured-fabric-1.4.0+mc26.x.jar`
+- `build/libs/authsecured-paper-1.4.1.jar`
+- `build/libs/authsecured-fabric-1.4.1+mc26.x.jar`
 
 Build every supported Fabric target:
 
@@ -150,7 +150,7 @@ through `AUTHSECURED_DISCORD_WEBHOOK`, `AUTHSECURED_TELEGRAM_BOT_TOKEN`, and
 Run `/authadmin doctor` to see the active configuration for each channel. Run
 `/authadmin notifications test` to check delivery to both channels, or add
 `discord` or `telegram` to test one. Each server allows one test send every
-10 seconds. Put direct Telegram chat IDs in quotes in `config.yml`.
+10 seconds. Automatic alerts are limited to 10 events per 10 seconds across all players. Put direct Telegram chat IDs in quotes in `config.yml`.
 
 Audit and expired-session cleanup runs off the server thread at the configured
 interval. `logging.audit.retention-days` controls how long audit rows remain.
@@ -159,7 +159,10 @@ authentication fails closed if Redis becomes unavailable.
 
 ## Configuration and deployment
 
-Back up the database before upgrading to 1.4.0. The plugin uses SQLite and PostgreSQL schema V6. The database executor queues up to 64 pending tasks per worker and rejects new work
+Back up the database before upgrading. Schema V7 normalizes existing SQLite timestamps to
+nine fractional digits. Allow time for this migration on large audit tables. SQLite uses
+WAL with synchronous mode NORMAL, so a power loss can discard recently committed changes.
+The database executor queues up to 64 pending tasks per worker and rejects new work
 during overload. Before recording the next password or authenticator failure, the stored account
 counter drops by one per full quiet window (`security.rate-limit.login.per-account.window-seconds`,
 600 seconds by default). Timed locks keep their configured duration.

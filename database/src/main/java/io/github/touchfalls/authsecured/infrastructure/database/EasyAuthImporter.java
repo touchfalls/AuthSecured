@@ -1,5 +1,8 @@
 package io.github.touchfalls.authsecured.infrastructure.database;
 
+import org.sqlite.SQLiteConnection;
+import org.sqlite.SQLiteLimits;
+import java.util.concurrent.CompletionException;
 import io.github.touchfalls.authsecured.domain.account.Account;
 import io.github.touchfalls.authsecured.domain.account.AccountStatus;
 import io.github.touchfalls.authsecured.infrastructure.security.Argon2PasswordHasher;
@@ -15,15 +18,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -38,8 +38,6 @@ public final class EasyAuthImporter {
 
     public record Result(int imported, int skippedExisting, int skippedInvalid) { }
 
-    private record ParsedBatch(List<Account> accounts, int skippedInvalid) { }
-
     public static final long MAX_IMPORT_BYTES = 256L * 1024 * 1024;
     private static final int MAX_IMPORT_ROWS = 500_000;
     private static final Set<AccountRepository> ACTIVE_IMPORTS = ConcurrentHashMap.newKeySet();
@@ -47,7 +45,8 @@ public final class EasyAuthImporter {
     private EasyAuthImporter() {}
 
     public static CompletableFuture<Result> importFromSqlite(Path sourceFile, AccountRepository target) {
-        if (sourceFile == null || !Files.isRegularFile(sourceFile)) {
+        if (sourceFile == null || sourceFile.toAbsolutePath().toString().contains("?")
+                || !Files.isRegularFile(sourceFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             return CompletableFuture.failedFuture(new IllegalArgumentException("EasyAuth database file not found"));
         }
         try {
@@ -64,8 +63,7 @@ public final class EasyAuthImporter {
             return CompletableFuture.failedFuture(new IllegalStateException("EasyAuth import is already running"));
         }
         try {
-            return CompletableFuture.supplyAsync(() -> readAccounts(sourceFile))
-                    .thenCompose(batch -> saveSequentially(batch.accounts(), 0, 0, 0, batch.skippedInvalid(), target))
+            return CompletableFuture.supplyAsync(() -> readAccounts(sourceFile, target))
                     .whenComplete((result, error) -> ACTIVE_IMPORTS.remove(target));
         } catch (RuntimeException exception) {
             ACTIVE_IMPORTS.remove(target);
@@ -73,28 +71,16 @@ public final class EasyAuthImporter {
         }
     }
 
-    private static CompletableFuture<Result> saveSequentially(List<Account> accounts, int index,
-                                                              int imported, int skippedExisting, int skippedInvalid,
-                                                              AccountRepository target) {
-        if (index >= accounts.size()) {
-            return CompletableFuture.completedFuture(new Result(imported, skippedExisting, skippedInvalid));
-        }
-        return target.save(accounts.get(index), null).handle((saved, error) -> {
-            if (error == null) {
-                return saveSequentially(accounts, index + 1, imported + 1, skippedExisting, skippedInvalid, target);
-            }
-            if (hasCause(error, DuplicateAccountException.class)) {
-                return saveSequentially(accounts, index + 1, imported, skippedExisting + 1, skippedInvalid, target);
-            }
-            return CompletableFuture.<Result>failedFuture(error);
-        }).thenCompose(next -> next);
-    }
-
-    private static ParsedBatch readAccounts(Path sourceFile) {
+    private static Result readAccounts(Path sourceFile, AccountRepository target) {
         SQLiteConfig config = new SQLiteConfig();
         config.setReadOnly(true);
-        try (Connection connection = DriverManager.getConnection(
+        config.enableLoadExtension(false);
+        try (SQLiteConnection connection = org.sqlite.JDBC.createConnection(
                 "jdbc:sqlite:" + sourceFile.toAbsolutePath(), config.toProperties())) {
+            connection.setLimit(SQLiteLimits.SQLITE_LIMIT_LENGTH, 65_536);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("PRAGMA trusted_schema = OFF");
+            }
             String table = findEasyAuthTable(connection);
             if (table == null) {
                 throw new IllegalArgumentException("No EasyAuth table found in SQLite database");
@@ -102,22 +88,32 @@ public final class EasyAuthImporter {
             boolean hasUuidColumn = hasColumn(connection, table, "uuid");
             String sql = "SELECT username, " + (hasUuidColumn ? "uuid, " : "NULL AS uuid, ")
                     + "data FROM \"" + table.replace("\"", "\"\"") + "\"";
-            List<Account> accounts = new ArrayList<>();
+            int imported = 0;
+            int existing = 0;
             int skippedInvalid = 0;
             Instant now = Instant.now();
             try (Statement statement = connection.createStatement();
                  ResultSet rows = statement.executeQuery(sql)) {
                 while (rows.next()) {
-                    if (accounts.size() + skippedInvalid >= MAX_IMPORT_ROWS) {
+                    if (imported + existing + skippedInvalid >= MAX_IMPORT_ROWS) {
                         throw new IllegalArgumentException("EasyAuth database exceeds maximum row count");
                     }
                     Account parsed = parseRow(rows.getString("username"), rows.getString("uuid"),
                             rows.getString("data"), now);
-                    if (parsed == null) skippedInvalid++;
-                    else accounts.add(parsed);
+                    if (parsed == null) {
+                        skippedInvalid++;
+                        continue;
+                    }
+                    try {
+                        target.save(parsed, null).join();
+                        imported++;
+                    } catch (CompletionException error) {
+                        if (!hasCause(error, DuplicateAccountException.class)) throw error;
+                        existing++;
+                    }
                 }
             }
-            return new ParsedBatch(accounts, skippedInvalid);
+            return new Result(imported, existing, skippedInvalid);
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read EasyAuth SQLite database", e);
         }
@@ -151,21 +147,12 @@ public final class EasyAuthImporter {
     }
 
     private static String findEasyAuthTable(Connection connection) throws SQLException {
-        List<String> tables = new ArrayList<>();
         try (Statement statement = connection.createStatement();
-             ResultSet rows = statement.executeQuery(
-                     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")) {
-            while (rows.next()) tables.add(rows.getString(1));
-        }
-        for (String name : tables) {
-            if ("easyauth".equalsIgnoreCase(name) && hasColumn(connection, name, "username")
-                    && hasColumn(connection, name, "data")) {
-                return name;
-            }
-        }
-        for (String name : tables) {
-            if (hasColumn(connection, name, "username") && hasColumn(connection, name, "data")) {
-                return name;
+             ResultSet rows = statement.executeQuery("SELECT name FROM pragma_table_list WHERE schema = 'main' "
+                     + "AND type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY lower(name) = 'easyauth' DESC")) {
+            while (rows.next()) {
+                String name = rows.getString(1);
+                if (hasColumn(connection, name, "username") && hasColumn(connection, name, "data")) return name;
             }
         }
         return null;

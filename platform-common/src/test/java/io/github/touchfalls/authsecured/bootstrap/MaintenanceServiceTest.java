@@ -121,4 +121,18 @@ class MaintenanceServiceTest {
         verify(sessions, never()).extendActiveSessions(any());
         service.close();
     }
+
+    @Test
+    void shorterCleanupIntervalAppliesToTheNextRun() {
+        var sessions = mock(SessionService.class);
+        var security = mock(SecurityService.class);
+        when(sessions.cleanupExpiredSessions()).thenReturn(CompletableFuture.completedFuture(null));
+        when(security.purgeAuditLogs(30, 30)).thenReturn(CompletableFuture.completedFuture(null));
+        try (var service = new MaintenanceService(sessions, security, mock(PlatformLogger.class), 3600, 30)) {
+            service.runIfDue(1000).join();
+            service.configure(60, 30);
+            service.runIfDue(61000).join();
+            verify(sessions, times(2)).cleanupExpiredSessions();
+        }
+    }
 }

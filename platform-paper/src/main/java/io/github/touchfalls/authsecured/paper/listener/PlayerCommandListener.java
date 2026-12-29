@@ -39,7 +39,7 @@ public class PlayerCommandListener implements Listener {
             return;
         }
 
-        String message = event.getMessage().trim().toLowerCase();
+        String message = event.getMessage().trim().toLowerCase(Locale.ROOT);
         String command = message.split(" ")[0];
 
         if (!allowedCommands().contains(command)) {

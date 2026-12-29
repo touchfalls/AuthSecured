@@ -22,7 +22,6 @@ public class SessionService {
     private final AtomicLong timeoutSeconds;
     private final boolean verifyIp;
     private volatile boolean extendWhileOnline;
-    private final CompletableFuture<Void> initialization;
     private final Map<UUID, Session> volatileSessions = new ConcurrentHashMap<>();
 
     public SessionService(SessionRepository sessionRepository, boolean persistent, long timeoutMinutes) {
@@ -35,13 +34,6 @@ public class SessionService {
         this.persistent = persistent;
         this.timeoutSeconds = new AtomicLong(validateTimeout(timeoutSeconds));
         this.verifyIp = verifyIp;
-        this.initialization = persistent
-                ? CompletableFuture.completedFuture(null)
-                : sessionRepository.deleteAll();
-    }
-
-    public CompletableFuture<Void> initialize() {
-        return initialization;
     }
 
     /** @deprecated Supply an IP hash explicitly when IP verification is enabled. */
@@ -60,10 +52,8 @@ public class SessionService {
             return CompletableFuture.completedFuture(session);
         }
         if (!persistent) {
-            return initialization.thenApply(ignored -> {
-                volatileSessions.put(playerUuid, session);
-                return session;
-            });
+            volatileSessions.put(playerUuid, session);
+            return CompletableFuture.completedFuture(session);
         }
         return sessionRepository.save(session).thenApply(v -> session);
     }
@@ -82,7 +72,7 @@ public class SessionService {
         }
         CompletableFuture<Optional<Session>> found = persistent
                 ? sessionRepository.findRestorableByPlayerUuid(playerUuid, verifyIp ? playerIpHash : null)
-                : initialization.thenApply(ignored -> Optional.ofNullable(volatileSessions.get(playerUuid)));
+                : CompletableFuture.completedFuture(Optional.ofNullable(volatileSessions.get(playerUuid)));
         return found.thenApply(opt -> opt.filter(session -> isValid(session, playerIpHash)));
     }
 
@@ -93,10 +83,8 @@ public class SessionService {
             return CompletableFuture.completedFuture(0);
         }
         if (!persistent) {
-            return initialization.thenApply(ignored -> {
-                Session session = volatileSessions.get(playerUuid);
-                return session != null && session.isValid(Instant.now()) ? 1 : 0;
-            });
+            Session session = volatileSessions.get(playerUuid);
+            return CompletableFuture.completedFuture(session != null && session.isValid(Instant.now()) ? 1 : 0);
         }
         return sessionRepository.countActiveByPlayerUuid(playerUuid);
     }
@@ -107,12 +95,10 @@ public class SessionService {
             return CompletableFuture.completedFuture(new ActiveSessions(0, null));
         }
         if (!persistent) {
-            return initialization.thenApply(ignored -> {
-                Session session = volatileSessions.get(playerUuid);
-                return session != null && session.isValid(Instant.now())
-                        ? new ActiveSessions(1, session.getExpiresAt())
-                        : new ActiveSessions(0, null);
-            });
+            Session session = volatileSessions.get(playerUuid);
+            return CompletableFuture.completedFuture(session != null && session.isValid(Instant.now())
+                    ? new ActiveSessions(1, session.getExpiresAt())
+                    : new ActiveSessions(0, null));
         }
         return sessionRepository.countActiveByPlayerUuid(playerUuid).thenCompose(count -> {
             if (count <= 0) return CompletableFuture.completedFuture(new ActiveSessions(0, null));
@@ -121,19 +107,11 @@ public class SessionService {
         });
     }
 
-    public CompletableFuture<Void> revokeSession(UUID sessionId) {
-        if (!persistent) {
-            return initialization.thenRun(() ->
-                    volatileSessions.entrySet().removeIf(entry -> entry.getValue().getId().equals(sessionId)));
-        }
-        return sessionRepository.revoke(sessionId);
-    }
-
     public CompletableFuture<Void> revokeAllSessionsForAccount(Long accountId) {
         if (accountId == null) return CompletableFuture.completedFuture(null);
         if (!persistent) {
-            return initialization.thenRun(() -> volatileSessions.entrySet()
-                    .removeIf(entry -> accountId.equals(entry.getValue().getAccountId())));
+            volatileSessions.entrySet().removeIf(entry -> accountId.equals(entry.getValue().getAccountId()));
+            return CompletableFuture.completedFuture(null);
         }
         return sessionRepository.revokeAllForAccount(accountId).thenApply(revoked -> null);
     }
@@ -146,7 +124,7 @@ public class SessionService {
      */
     public CompletableFuture<Optional<Long>> revokeActiveSessionForPlayer(UUID playerUuid) {
         if (!persistent) {
-            return initialization.thenApply(ignored -> Optional.ofNullable(volatileSessions.remove(playerUuid))
+            return CompletableFuture.completedFuture(Optional.ofNullable(volatileSessions.remove(playerUuid))
                     .filter(session -> session.isValid(Instant.now())).map(Session::getAccountId));
         }
         return sessionRepository.findActiveByPlayerUuid(playerUuid)
@@ -166,23 +144,21 @@ public class SessionService {
         }
         Instant expiresAt = Instant.now().plusSeconds(timeoutSeconds.get());
         if (!persistent) {
-            return initialization.thenRun(() -> {
-                Instant now = Instant.now();
-                for (UUID playerUuid : playerUuids) {
-                    volatileSessions.computeIfPresent(playerUuid, (uuid, session) ->
-                            session.isValid(now) ? session.withExpiresAt(expiresAt) : session);
-                }
-            });
+            Instant now = Instant.now();
+            for (UUID playerUuid : playerUuids) {
+                volatileSessions.computeIfPresent(playerUuid, (uuid, session) ->
+                        session.isValid(now) ? session.withExpiresAt(expiresAt) : session);
+            }
+            return CompletableFuture.completedFuture(null);
         }
         return sessionRepository.extendActive(List.copyOf(playerUuids), expiresAt);
     }
 
     public CompletableFuture<Void> cleanupExpiredSessions() {
         if (!persistent) {
-            return initialization.thenRun(() -> {
-                Instant now = Instant.now();
-                volatileSessions.entrySet().removeIf(entry -> !entry.getValue().isValid(now));
-            });
+            Instant now = Instant.now();
+            volatileSessions.entrySet().removeIf(entry -> !entry.getValue().isValid(now));
+            return CompletableFuture.completedFuture(null);
         }
         return sessionRepository.deleteExpired();
     }

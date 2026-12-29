@@ -31,7 +31,9 @@ public final class PaperMovementLock implements PlayerRestrictionManager.Movemen
     @Override
     public void lock(UUID playerUuid) {
         Player player = Bukkit.getPlayer(playerUuid);
-        if (player == null || !configManager.getBoolean("restrictions.freeze-player", true)) return;
+        if (player == null) return;
+        if (configManager.getBoolean("restrictions.block-inventory", true)) player.closeInventory();
+        if (!configManager.getBoolean("restrictions.freeze-player", true)) return;
         // A crash while frozen persists zero speed in player data; never restore zero.
         savedSpeeds.computeIfAbsent(playerUuid, ignored -> new Speeds(
                 positiveOr(player.getWalkSpeed(), DEFAULT_WALK_SPEED),
@@ -55,7 +57,11 @@ public final class PaperMovementLock implements PlayerRestrictionManager.Movemen
     public void unlockAll() {
         // Not scheduled: a disabled plugin cannot schedule on Folia, and no region ticks during disable.
         for (UUID playerUuid : Map.copyOf(savedSpeeds).keySet()) {
-            unlock(playerUuid);
+            try {
+                unlock(playerUuid);
+            } catch (RuntimeException error) {
+                Bukkit.getLogger().warning("Could not restore player speed for " + playerUuid);
+            }
         }
     }
 

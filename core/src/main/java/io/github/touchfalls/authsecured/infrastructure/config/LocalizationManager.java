@@ -33,9 +33,13 @@ public class LocalizationManager {
     private final PlatformLogger logger;
     private volatile Snapshot snapshot = new Snapshot("en", true, Map.of(), Map.of());
 
-    public LocalizationManager(File dataFolder, String langCode, PlatformLogger logger) {
+    LocalizationManager(File dataFolder, PlatformLogger logger) {
         this.dataFolder = dataFolder;
         this.logger = logger;
+    }
+
+    public LocalizationManager(File dataFolder, String langCode, PlatformLogger logger) {
+        this(dataFolder, logger);
         init(langCode, true);
     }
 

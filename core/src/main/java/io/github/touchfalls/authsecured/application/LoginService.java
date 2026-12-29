@@ -123,7 +123,7 @@ public class LoginService {
                                     .thenApply(v -> LoginOutcome.of(AuthResult.TWO_FACTOR_REQUIRED));
                         }
                         int previousFailures = Math.max(0, account.getFailedLoginAttempts());
-                        return completeLogin(account, playerUuid, check.usernameNormalized(), ipHash)
+                        return completeLogin(account, ipHash)
                                 .thenApply(newAddress -> new LoginOutcome(
                                         newAddress ? AuthResult.SUCCESS_NEW_ADDRESS : AuthResult.SUCCESS,
                                         previousFailures));
@@ -154,21 +154,22 @@ public class LoginService {
         if (playerUuid == null) {
             return checkCredentials(null, username, password, ipHash);
         }
-        // One check per player at a time: the lock and rate-limit state is read before Argon2 and
-        // written after it, so parallel guesses would all pass a stale "not locked" snapshot.
-        if (!inFlight.add(playerUuid)) {
-            return CompletableFuture.completedFuture(
-                    rejected(AuthResult.RATE_LIMITED, UsernameNormalizer.normalize(username)));
-        }
+        return withPasswordLimit(playerUuid, ipHash,
+                rejected(AuthResult.RATE_LIMITED, UsernameNormalizer.normalize(username)),
+                () -> checkCredentials(playerUuid, username, password, ipHash));
+    }
+
+    /** Logins and registrations compete for the same Argon2 workers. */
+    <T> CompletableFuture<T> withPasswordLimit(UUID playerUuid, byte[] ipHash, T limited,
+                                               java.util.function.Supplier<CompletableFuture<T>> work) {
+        if (!inFlight.add(playerUuid)) return CompletableFuture.completedFuture(limited);
         String address = ipHash == null ? "" : HexFormat.of().formatHex(ipHash);
         if (inFlightByAddress.merge(address, 1, Integer::sum) > MAX_CHECKS_PER_ADDRESS) {
             release(playerUuid, address);
-            return CompletableFuture.completedFuture(
-                    rejected(AuthResult.RATE_LIMITED, UsernameNormalizer.normalize(username)));
+            return CompletableFuture.completedFuture(limited);
         }
         try {
-            return checkCredentials(playerUuid, username, password, ipHash)
-                    .whenComplete((result, error) -> release(playerUuid, address));
+            return work.get().whenComplete((result, error) -> release(playerUuid, address));
         } catch (RuntimeException exception) {
             release(playerUuid, address);
             throw exception;
@@ -213,10 +214,7 @@ public class LoginService {
                                 .thenCompose(ignored -> rateLimitService.recordFailedLoginAttempt(normalized, ipHash))
                                 .thenCompose(ignored -> securityService.logLoginAttempt(
                                         null, ipHash, false, "INVALID_CREDENTIALS"))
-                                .thenApply(ignored -> {
-                                    securityNotifier.loginFailure(alertName, "INVALID_CREDENTIALS");
-                                    return rejected(AuthResult.INVALID_PASSWORD, normalized);
-                                });
+                                .thenApply(ignored -> rejected(AuthResult.INVALID_PASSWORD, normalized));
                     }
                     return passwordService.verifyPasswordAsync(password, account.getPasswordHash())
                             .thenCompose(valid -> evaluate(account, valid, normalized, alertName, ipHash));
@@ -242,13 +240,17 @@ public class LoginService {
      * Everything that follows a proven login: clears the failure counters, opens the session, audits and
      * checks the address. Returns whether the address differs from the previous login.
      */
-    public CompletableFuture<Boolean> completeLogin(Account account, UUID playerUuid,
-                                                    String usernameNormalized, byte[] ipHash) {
-        return recordSuccessfulAuthentication(account, usernameNormalized, Instant.now())
-                .thenCompose(v -> sessionService.createSession(account.getId(), playerUuid, ipHash, "default-server"))
-                .thenCompose(session -> securityService.logLoginAttempt(account.getId(), ipHash, true, "SUCCESS"))
-                .thenCompose(v -> securityService.logSecurityEvent(
-                        account.getId(), SecurityEventType.LOGIN_SUCCESS, ipHash, "{}"))
+    public CompletableFuture<Boolean> completeLogin(Account account, byte[] ipHash) {
+        return recordSuccessfulAuthentication(account, account.getUsernameNormalized(), Instant.now())
+                .thenCompose(v -> startSession(account, ipHash))
+                .thenCompose(changed -> securityService.logLoginAttempt(account.getId(), ipHash, true, "SUCCESS")
+                        .thenCompose(v -> securityService.logSecurityEvent(
+                                account.getId(), SecurityEventType.LOGIN_SUCCESS, ipHash, "{}"))
+                        .thenApply(v -> changed));
+    }
+
+    CompletableFuture<Boolean> startSession(Account account, byte[] ipHash) {
+        return sessionService.createSession(account.getId(), account.getUuid(), ipHash, "default-server")
                 .thenCompose(v -> notePreviousAddress(account.getId(), account.getUsername(), ipHash));
     }
 
