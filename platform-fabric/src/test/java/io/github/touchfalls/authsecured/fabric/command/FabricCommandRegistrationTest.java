@@ -22,6 +22,7 @@ class FabricCommandRegistrationTest {
         var dispatcher = new CommandDispatcher<CommandSourceStack>();
         FabricCommandRegistration.registerCommands(dispatcher, new AuthSecuredFabricMod());
         assertNotNull(dispatcher.getRoot().getChild("register").getChild("passwords"));
+        assertNotNull(dispatcher.getRoot().getChild("authadmin").getChild("info").getChild("player"));
         assertNotNull(dispatcher.getRoot().getChild("authadmin").getChild("audit").getChild("limit"));
     }
 

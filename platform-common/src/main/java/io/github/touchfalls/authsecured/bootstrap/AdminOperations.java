@@ -1,5 +1,9 @@
 package io.github.touchfalls.authsecured.bootstrap;
 
+import io.github.touchfalls.authsecured.application.TwoFactorService;
+import io.github.touchfalls.authsecured.domain.account.Account;
+import io.github.touchfalls.authsecured.domain.account.AccountStatus;
+import io.github.touchfalls.authsecured.domain.auth.AuthState;
 import io.github.touchfalls.authsecured.domain.auth.TemporaryPasswordReset;
 import io.github.touchfalls.authsecured.domain.security.AuditEntry;
 import io.github.touchfalls.authsecured.domain.security.SecurityEventType;
@@ -10,6 +14,7 @@ import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecur
 import io.github.touchfalls.authsecured.util.FailureDiagnostics;
 import io.github.touchfalls.authsecured.util.UsernameNormalizer;
 
+import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -273,6 +278,87 @@ public final class AdminOperations {
                 ? "" : UsernameNormalizer.normalize(username);
         return container.getSecurityService().findRecentAuditEntries(limit, normalized)
                 .thenApply(entries -> formatAudit(entries, normalized));
+    }
+
+    public CompletableFuture<List<String>> info(String username) {
+        if (username == null || username.isBlank()) {
+            return CompletableFuture.completedFuture(List.of(message("messages.admin-player-usage",
+                    "&cUsage: /authadmin {operation} <player>", Map.of("operation", "info"))));
+        }
+        String normalized = UsernameNormalizer.normalize(username);
+        return container.getAccountRepository().findByUsernameNormalized(normalized)
+                .thenCompose(optAccount -> {
+                    if (optAccount.isEmpty()) {
+                        return CompletableFuture.completedFuture(List.of(
+                                message("messages.admin-account-not-found", "&cAccount not found.")));
+                    }
+                    Account account = optAccount.get();
+                    CompletableFuture<Integer> sessionsFuture = container.getSessionService()
+                            .countActiveSessions(account.getUuid());
+                    TwoFactorService twoFactorService = container.getAuthService().getTwoFactorService();
+                    CompletableFuture<TwoFactorService.StatusInfo> twoFactorFuture = twoFactorService != null
+                            ? twoFactorService.getStatusByAccountId(account.getId())
+                            : CompletableFuture.completedFuture(new TwoFactorService.StatusInfo(false, 0));
+                    return sessionsFuture.thenCombine(twoFactorFuture,
+                            (sessionCount, twoFactor) -> formatInfo(account, sessionCount, twoFactor));
+                });
+    }
+
+    private List<String> formatInfo(Account account, int sessionCount, TwoFactorService.StatusInfo twoFactor) {
+        boolean online = container.getPlatform().isPlayerOnline(account.getUuid());
+        var adapter = container.getPlatform().getRestrictionAdapter();
+        AuthState authState = online && adapter != null ? adapter.getAuthState(account.getUuid()) : null;
+        String status;
+        if (!online) {
+            status = message("messages.admin-info-status-offline", "offline");
+        } else if (authState == AuthState.AUTHENTICATED) {
+            status = message("messages.admin-info-status-authenticated", "online (authenticated)");
+        } else if (authState == AuthState.PASSWORD_CHANGE_REQUIRED) {
+            status = message("messages.admin-info-status-password-change", "online (password change required)");
+        } else {
+            status = message("messages.admin-info-status-unauthenticated", "online (not authenticated)");
+        }
+
+        Instant now = Instant.now();
+        String lock;
+        if (account.getStatus() == AccountStatus.SUSPENDED) {
+            lock = message("messages.admin-info-lock-suspended", "suspended");
+        } else if (account.getStatus() == AccountStatus.LOCKED && account.getLockedUntil() == null) {
+            lock = message("messages.admin-info-lock-permanent", "permanent");
+        } else if (account.getLockedUntil() != null && now.isBefore(account.getLockedUntil())) {
+            lock = message("messages.admin-info-lock-until", "until {until}",
+                    Map.of("until", TIME_FORMAT.format(account.getLockedUntil())));
+        } else {
+            lock = message("messages.admin-info-lock-none", "none");
+        }
+
+        String twoFactorState = twoFactor.enabled()
+                ? message("messages.admin-info-two-factor-enabled", "enabled ({codes} backup codes)",
+                        Map.of("codes", Integer.toString(twoFactor.backupCodesRemaining())))
+                : message("messages.admin-info-two-factor-disabled", "disabled");
+        String registered = TIME_FORMAT.format(account.getCreatedAt());
+        String lastLogin = account.getLastLoginAt() != null
+                ? TIME_FORMAT.format(account.getLastLoginAt())
+                : message("messages.admin-info-never", "never");
+
+        return List.of(
+                message("messages.admin-info-title", "&eAccount info: &f{player}",
+                        Map.of("player", account.getUsername())),
+                message("messages.admin-info-status", "&7Status: &f{status}",
+                        Map.of("status", status)),
+                message("messages.admin-info-registered", "&7Registered: &f{date}",
+                        Map.of("date", registered)),
+                message("messages.admin-info-last-login", "&7Last login: &f{date}",
+                        Map.of("date", lastLogin)),
+                message("messages.admin-info-two-factor", "&72FA: &f{state}",
+                        Map.of("state", twoFactorState)),
+                message("messages.admin-info-sessions", "&7Active sessions: &f{count}",
+                        Map.of("count", Integer.toString(sessionCount))),
+                message("messages.admin-info-lock", "&7Lock: &f{state}",
+                        Map.of("state", lock)),
+                message("messages.admin-info-failed-attempts", "&7Failed login attempts: &f{count}",
+                        Map.of("count", Integer.toString(account.getFailedLoginAttempts())))
+        );
     }
 
     /** @param actor the administrator's UUID, or null for the console; recorded in the audit log */

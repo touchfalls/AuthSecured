@@ -114,6 +114,39 @@ class LoginAuditIntegrationTest {
     }
 
     @Test
+    void adminInfoReportsAccountDetailsWithoutLeakingSecrets() throws Exception {
+        try (var container = start()) {
+            var auth = container.getAuthService();
+            var uuid = UUID.randomUUID();
+            byte[] ip = {1};
+            assertEquals(SUCCESS, auth.register(uuid, "Steve", "SafeExample42".toCharArray(), ip).join());
+            assertEquals(SUCCESS, auth.login(uuid, "Steve", "SafeExample42".toCharArray(), ip).join());
+            assertEquals(INVALID_PASSWORD, auth.login(uuid, "Steve", "wrong".toCharArray(), ip).join());
+
+            var operations = new AdminOperations(container);
+            var missing = operations.info("Nobody").join();
+            assertEquals(1, missing.size());
+            assertTrue(missing.getFirst().contains("not found"), missing.toString());
+
+            var lines = operations.info("steve").join();
+            String joined = String.join("\n", lines);
+            assertTrue(joined.contains("Steve"), joined);
+            assertTrue(joined.contains("offline"), joined);
+            assertTrue(joined.contains("disabled"), joined);
+            assertTrue(joined.contains("Active sessions: §f1"), joined);
+            assertTrue(joined.contains("Lock: §fnone"), joined);
+            assertTrue(joined.contains("Failed login attempts: §f1"), joined);
+            assertFalse(joined.contains("SafeExample42"), joined);
+            assertFalse(joined.contains("$argon2"), joined);
+
+            // Second wrong attempt triggers timed lock (max-attempts=2 in test config).
+            assertEquals(INVALID_PASSWORD, auth.login(uuid, "Steve", "wrong".toCharArray(), ip).join());
+            String locked = String.join("\n", operations.info("Steve").join());
+            assertTrue(locked.contains("Lock: §funtil "), locked);
+        }
+    }
+
+    @Test
     void lostAuditRowIsReportedByDoctorAndDoesNotUndoRegistration() throws Exception {
         try (var container = start()) {
             try (var connection = container.getDatabaseManager().getDataSource().getConnection();

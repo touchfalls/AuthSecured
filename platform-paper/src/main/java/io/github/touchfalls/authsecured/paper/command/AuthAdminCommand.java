@@ -29,7 +29,7 @@ import java.util.function.Function;
 public final class AuthAdminCommand implements TabExecutor {
 
     private static final List<String> SUBCOMMANDS = List.of(
-            "status", "doctor", "notifications", "reload", "session", "audit",
+            "status", "info", "doctor", "notifications", "reload", "session", "audit",
             "unlock", "unregister", "resetpassword", "import");
 
     private final DependencyContainer container;
@@ -59,6 +59,7 @@ public final class AuthAdminCommand implements TabExecutor {
 
         switch (subCommand) {
             case "status" -> operationsFor(sender).status().whenComplete((lines, error) -> sendResult(sender, lines, error));
+            case "info" -> handleInfo(sender, args);
             case "doctor" -> operationsFor(sender).doctor().whenComplete((lines, error) -> sendResult(sender, lines, error));
             case "notifications" -> handleNotifications(sender, args);
             case "reload" -> {
@@ -80,6 +81,15 @@ public final class AuthAdminCommand implements TabExecutor {
             default -> sendUsage(sender);
         }
         return true;
+    }
+
+    private void handleInfo(CommandSender sender, String[] args) {
+        if (args.length != 2) {
+            sender.sendMessage(message(sender, "messages.admin-player-usage",
+                    "&cUsage: /authadmin {operation} <player>", Map.of("operation", "info")));
+            return;
+        }
+        operationsFor(sender).info(args[1]).whenComplete((lines, error) -> sendResult(sender, lines, error));
     }
 
     private void handleImport(CommandSender sender, String[] args) {
@@ -307,7 +317,7 @@ public final class AuthAdminCommand implements TabExecutor {
         if (args.length == 3 && "audit".equalsIgnoreCase(args[0]) && "player".equalsIgnoreCase(args[1])) {
             return filter(playerNames(), args[2]);
         }
-        if (args.length == 2 && List.of("unlock", "unregister", "resetpassword")
+        if (args.length == 2 && List.of("info", "unlock", "unregister", "resetpassword")
                 .contains(args[0].toLowerCase(Locale.ROOT))) {
             return filter(playerNames(), args[1]);
         }
@@ -329,7 +339,7 @@ public final class AuthAdminCommand implements TabExecutor {
 
     private void sendUsage(CommandSender sender) {
         sender.sendMessage(message(sender, "messages.admin-usage",
-                "&e/authadmin <status|doctor|notifications|reload|session|audit|unlock|unregister|resetpassword|import>"));
+                "&e/authadmin <status|info|doctor|notifications|reload|session|audit|unlock|unregister|resetpassword|import>"));
     }
 
     private AdminOperations operationsFor(CommandSender sender) {

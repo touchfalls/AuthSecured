@@ -135,6 +135,7 @@ admin:
   fabric-permission-levels:
     # Fallback vanilla OP levels 0..4 when fabric-permissions-api (LuckPerms) is not installed.
     status: 2
+    info: 2
     doctor: 3
     notifications: 3
     reload: 3

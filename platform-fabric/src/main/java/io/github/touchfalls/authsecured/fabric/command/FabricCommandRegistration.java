@@ -193,6 +193,10 @@ public final class FabricCommandRegistration {
         root.then(Commands.literal("status")
                 .requires(permitted(mod, "status", 2))
                 .executes(context -> completeLines(mod, context.getSource(), operations(mod, context.getSource()).status())));
+        root.then(Commands.literal("info")
+                .requires(permitted(mod, "info", 2))
+                .then(playerArgument("player").executes(context -> completeLines(mod, context.getSource(),
+                        operations(mod, context.getSource()).info(StringArgumentType.getString(context, "player"))))));
         root.then(Commands.literal("doctor")
                 .requires(permitted(mod, "doctor", 3))
                 .executes(context -> completeLines(mod, context.getSource(), operations(mod, context.getSource()).doctor())));

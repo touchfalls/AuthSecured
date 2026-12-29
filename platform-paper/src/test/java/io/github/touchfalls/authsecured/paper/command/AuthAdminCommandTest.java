@@ -137,4 +137,35 @@ class AuthAdminCommandTest {
 
         verify(player).sendMessage("Текущий тайм-аут: 1800");
     }
+
+    @Test
+    void infoRequiresItsOwnPermissionAndQueriesAccount() {
+        DependencyContainer container = mock(DependencyContainer.class);
+        ConfigManager config = mock(ConfigManager.class);
+        var accounts = mock(io.github.touchfalls.authsecured.ports.AccountRepository.class);
+        when(container.getConfigManager()).thenReturn(config);
+        when(container.getAccountRepository()).thenReturn(accounts);
+        when(accounts.findByUsernameNormalized("steve"))
+                .thenReturn(CompletableFuture.completedFuture(java.util.Optional.empty()));
+        when(config.getMessage(eq("messages.no-permission"), anyString())).thenReturn("permission denied");
+        when(config.getMessage(eq("messages.admin-account-not-found"), anyString())).thenReturn("not found");
+
+        CommandSender sender = mock(CommandSender.class);
+        when(sender.hasPermission("authsecured.admin.status")).thenReturn(true);
+        PaperScheduler scheduler = mock(PaperScheduler.class);
+        doAnswer(call -> {
+            call.<Runnable>getArgument(1).run();
+            return null;
+        }).when(scheduler).schedule(eq(sender), any());
+        AuthAdminCommand command = new AuthAdminCommand(container, null, scheduler);
+
+        command.onCommand(sender, null, "authadmin", new String[]{"info", "Steve"});
+        verify(sender).sendMessage("permission denied");
+        verifyNoInteractions(accounts);
+
+        when(sender.hasPermission("authsecured.admin.info")).thenReturn(true);
+        command.onCommand(sender, null, "authadmin", new String[]{"info", "Steve"});
+        verify(accounts).findByUsernameNormalized("steve");
+        verify(sender).sendMessage("not found");
+    }
 }
