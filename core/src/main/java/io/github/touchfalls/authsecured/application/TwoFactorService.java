@@ -31,16 +31,22 @@ public class TwoFactorService {
 
     /**
      * {@code uri} and {@code secret} are set after a setup starts, {@code backupCodes} once it is confirmed
-     * or regenerated, and {@code remainingBackupCodes} is non-negative when a backup code was consumed during login.
+     * or regenerated, {@code remainingBackupCodes} is non-negative when a backup code was consumed during login,
+     * and {@code previousFailedAttempts} holds failures recorded before this login cleared them.
      */
     public record Outcome(Status status, boolean newAddress, String uri, String secret,
-                          List<String> backupCodes, int remainingBackupCodes) {
+                          List<String> backupCodes, int remainingBackupCodes, int previousFailedAttempts) {
         public Outcome(Status status, boolean newAddress, String uri, String secret, List<String> backupCodes) {
-            this(status, newAddress, uri, secret, backupCodes, -1);
+            this(status, newAddress, uri, secret, backupCodes, -1, 0);
+        }
+
+        public Outcome(Status status, boolean newAddress, String uri, String secret,
+                       List<String> backupCodes, int remainingBackupCodes) {
+            this(status, newAddress, uri, secret, backupCodes, remainingBackupCodes, 0);
         }
 
         static Outcome of(Status status) {
-            return new Outcome(status, false, null, null, List.of(), -1);
+            return new Outcome(status, false, null, null, List.of(), -1, 0);
         }
     }
 
@@ -163,8 +169,10 @@ public class TwoFactorService {
             return checkCode(account, state, code).thenCompose(check -> {
                 if (!check.valid()) return recordFailure(account, ipHash);
                 int remaining = check.usedBackupCode() ? Math.max(0, state.backupCodeHashes().size() - 1) : -1;
+                int previousFailures = Math.max(0, account.getFailedLoginAttempts());
                 return loginService.completeLogin(account, playerUuid, account.getUsernameNormalized(), ipHash)
-                        .thenApply(newAddress -> new Outcome(Status.OK, newAddress, null, null, List.of(), remaining));
+                        .thenApply(newAddress -> new Outcome(
+                                Status.OK, newAddress, null, null, List.of(), remaining, previousFailures));
             });
         });
     }

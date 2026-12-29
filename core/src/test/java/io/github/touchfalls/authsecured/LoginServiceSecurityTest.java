@@ -283,4 +283,38 @@ class LoginServiceSecurityTest {
                 service.login(uuid, "Player", "pw".toCharArray(), new byte[]{1}).join(),
                 "a failed lookup must deny the login, not skip the second factor");
     }
+
+    @Test
+    void loginWithDetailsReportsPreviousFailedAttempts() {
+        AccountRepository accounts = mock(AccountRepository.class);
+        PasswordService passwords = mock(PasswordService.class);
+        RateLimitService limits = mock(RateLimitService.class);
+        SecurityService security = mock(SecurityService.class);
+        SessionService sessions = mock(SessionService.class);
+        UUID uuid = UUID.randomUUID();
+        Instant now = Instant.now();
+        Account account = new Account(5L, uuid, "Player", "player", "hash",
+                io.github.touchfalls.authsecured.domain.account.AccountStatus.ACTIVE,
+                3, null, now, now, null, now);
+
+        when(limits.isIpRateLimited(any())).thenReturn(CompletableFuture.completedFuture(false));
+        when(limits.isAccountRateLimited(anyString())).thenReturn(CompletableFuture.completedFuture(false));
+        when(limits.recordSuccessfulLogin(anyString())).thenReturn(CompletableFuture.completedFuture(null));
+        when(security.logLoginAttempt(any(), any(), anyBoolean(), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        when(security.logSecurityEvent(any(), any(), any(), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        when(sessions.createSession(any(), any(), any(), anyString())).thenReturn(CompletableFuture.completedFuture(
+                io.github.touchfalls.authsecured.domain.session.Session.create(5L, uuid, "s", 60)));
+        when(accounts.findByUuid(uuid)).thenReturn(CompletableFuture.completedFuture(Optional.of(account)));
+        when(accounts.resetFailedAttemptsAtomic(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
+        when(accounts.exchangeLastLoginIpHash(any(), any())).thenReturn(CompletableFuture.completedFuture(Optional.empty()));
+        when(passwords.verifyPasswordAsync(any(), eq("hash"))).thenReturn(CompletableFuture.completedFuture(true));
+
+        LoginService service = new LoginService(accounts, passwords, limits, sessions, security, 5, 900);
+        LoginService.LoginOutcome outcome = service.loginWithDetails(uuid, "Player", "pw".toCharArray(), new byte[]{1}).join();
+
+        assertEquals(AuthResult.SUCCESS, outcome.result());
+        assertEquals(3, outcome.failedAttempts());
+    }
 }

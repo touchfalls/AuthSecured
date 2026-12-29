@@ -8,6 +8,7 @@ messages:
   changepass-login-first: "&cСначала войдите через /login <пароль>, затем меняйте пароль."
   login-success: "&aВы успешно вошли в игру!"
   login-new-address: "&eВы вошли с другого адреса, чем в прошлый раз. Если это были не вы, смените пароль через &b/changepassword&e и выполните &b/sessions revoke&e."
+  login-failed-attempts-notice: "&eВнимание: с прошлого входа зафиксировано неудачных попыток входа: &f{count}&e."
   two-factor-required: "&eАккаунт защищён аутентификатором. Введите код: &b/2fa <код>&e."
   two-factor-usage: "&eИспользование: &b/2fa enable&e, &b/2fa confirm <код>&e, &b/2fa disable <код>&e, &b/2fa regenerate <код>&e, &b/2fa status"
   two-factor-setup: "&eДобавьте этот ключ в приложение-аутентификатор (по времени): &f{secret}"

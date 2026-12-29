@@ -54,6 +54,11 @@ public class AuthService {
         return loginService.login(playerUuid, username, password, ipHash);
     }
 
+    public CompletableFuture<LoginService.LoginOutcome> loginWithDetails(UUID playerUuid, String username,
+                                                                         char[] password, byte[] ipHash) {
+        return loginService.loginWithDetails(playerUuid, username, password, ipHash);
+    }
+
     public CompletableFuture<AuthResult> restoreSession(UUID playerUuid, String username, byte[] ipHash) {
         return sessionService.findValidSession(playerUuid, ipHash).thenCompose(found -> {
             if (found.isEmpty()) return CompletableFuture.completedFuture(AuthResult.NO_SESSION);

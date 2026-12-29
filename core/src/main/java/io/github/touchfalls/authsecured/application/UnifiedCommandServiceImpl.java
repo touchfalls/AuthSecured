@@ -100,11 +100,12 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
         }
         byte[] ipHash = ipHashService.hashIp(ipAddress);
         Object connectionToken = platform.currentConnectionToken(playerUuid);
-        return authService.login(playerUuid, playerName, password, ipHash)
-                .thenAccept(result -> platform.runTaskForPlayer(playerUuid, () -> {
+        return authService.loginWithDetails(playerUuid, playerName, password, ipHash)
+                .thenAccept(outcome -> platform.runTaskForPlayer(playerUuid, () -> {
                     // A disconnect-and-reconnect under the same UUID while this was hashing must
                     // not authenticate the new connection with the old one's result (audit #6).
                     if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
+                    AuthResult result = outcome.result();
                     if (result == AuthResult.SUCCESS || result == AuthResult.SUCCESS_NEW_ADDRESS) {
                         platform.getRestrictionAdapter().setPlayerAuthenticated(playerUuid);
                         clearAuthenticationTimeout(playerUuid);
@@ -113,6 +114,11 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                             platform.sendMessage(playerUuid, message(playerUuid, "messages.login-new-address",
                                     "&eYou logged in from a different address than last time. "
                                             + "If this was not you, change your password."));
+                        }
+                        if (outcome.failedAttempts() > 0) {
+                            platform.sendMessage(playerUuid, message(playerUuid, "messages.login-failed-attempts-notice",
+                                    "&eWarning: &f{count} &efailed login attempt(s) occurred since your last login.",
+                                    Map.of("count", String.valueOf(outcome.failedAttempts()))));
                         }
                     } else if (result == AuthResult.TWO_FACTOR_REQUIRED) {
                         pendingTwoFactor.put(playerUuid, new PendingTwoFactor(connectionToken,
@@ -252,6 +258,11 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                             platform.sendMessage(playerUuid, message(playerUuid, "messages.login-success"));
                             if (outcome.newAddress()) {
                                 platform.sendMessage(playerUuid, message(playerUuid, "messages.login-new-address"));
+                            }
+                            if (outcome.previousFailedAttempts() > 0) {
+                                platform.sendMessage(playerUuid, message(playerUuid, "messages.login-failed-attempts-notice",
+                                        "&eWarning: &f{count} &efailed login attempt(s) occurred since your last login.",
+                                        Map.of("count", String.valueOf(outcome.previousFailedAttempts()))));
                             }
                             if (outcome.remainingBackupCodes() >= 0
                                     && outcome.remainingBackupCodes() <= TwoFactorService.LOW_BACKUP_CODES_THRESHOLD) {

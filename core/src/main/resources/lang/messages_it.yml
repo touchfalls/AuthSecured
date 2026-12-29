@@ -8,6 +8,7 @@ messages:
   changepass-login-first: "&cAccedi con /login <password> prima di cambiare la password."
   login-success: "&aLogin effettuato con successo!"
   login-new-address: "&eHai effettuato l'accesso da un indirizzo diverso dall'ultima volta. Se non sei stato tu, usa &b/changepassword&e e &b/sessions revoke&e."
+  login-failed-attempts-notice: "&eAttenzione: sono stati registrati &f{count} &etentativi di accesso falliti dall'ultimo accesso."
   two-factor-required: "&eIl tuo account è protetto da un autenticatore. Inserisci il codice con &b/2fa <codice>&e."
   two-factor-usage: "&eUso: &b/2fa enable&e, &b/2fa confirm <codice>&e, &b/2fa disable <codice>&e, &b/2fa regenerate <codice>&e, &b/2fa status"
   two-factor-setup: "&eAggiungi questa chiave alla tua app di autenticazione (basata sul tempo): &f{secret}"

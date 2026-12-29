@@ -222,6 +222,22 @@ class TwoFactorServiceTest {
     }
 
     @Test
+    void verifyLoginReportsPreviousFailedAttempts() {
+        enable();
+        repository.lastStep = 0;
+        java.time.Instant now = java.time.Instant.now();
+        Account withFailures = new Account(1L, uuid, "Player", "player", "hash",
+                io.github.touchfalls.authsecured.domain.account.AccountStatus.ACTIVE,
+                2, null, now, now, null, now);
+        when(accounts.findByUuid(uuid)).thenReturn(CompletableFuture.completedFuture(Optional.of(withFailures)));
+
+        TwoFactorService.Outcome outcome = service.verifyLogin(uuid, currentCode(), ip).join();
+
+        assertEquals(TwoFactorService.Status.OK, outcome.status());
+        assertEquals(2, outcome.previousFailedAttempts());
+    }
+
+    @Test
     void limitsAndLocksStopTheCheckBeforeAnyCodeIsTried() {
         enable();
         when(limits.isAccountRateLimited("player")).thenReturn(CompletableFuture.completedFuture(true));

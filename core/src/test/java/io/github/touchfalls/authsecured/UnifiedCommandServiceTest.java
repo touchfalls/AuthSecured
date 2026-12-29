@@ -2,6 +2,7 @@ package io.github.touchfalls.authsecured;
 
 import io.github.touchfalls.authsecured.application.AuthService;
 import io.github.touchfalls.authsecured.application.AuthenticationTimeoutService;
+import io.github.touchfalls.authsecured.application.LoginService;
 import io.github.touchfalls.authsecured.application.SessionService;
 import io.github.touchfalls.authsecured.application.TwoFactorService;
 import io.github.touchfalls.authsecured.application.UnifiedCommandServiceImpl;
@@ -34,7 +35,7 @@ class UnifiedCommandServiceTest {
         PlatformLogger logger = mock(PlatformLogger.class);
         when(platform.getLogger()).thenReturn(logger);
         UUID playerUuid = UUID.randomUUID();
-        when(authService.login(eq(playerUuid), eq("TestPlayer"), any(), any()))
+        when(authService.loginWithDetails(eq(playerUuid), eq("TestPlayer"), any(), any()))
                 .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("password=secret")));
         commandExecutor.executeLogin(playerUuid, "TestPlayer", "secret".toCharArray(), "127.0.0.1").join();
         org.mockito.ArgumentCaptor<String> message = org.mockito.ArgumentCaptor.forClass(String.class);
@@ -100,13 +101,26 @@ class UnifiedCommandServiceTest {
     @DisplayName("Execute login command success path triggers player authentication and message")
     void testExecuteLoginSuccess() {
         UUID playerUuid = UUID.randomUUID();
-        when(authService.login(eq(playerUuid), eq("TestPlayer"), any(), any()))
-                .thenReturn(CompletableFuture.completedFuture(AuthResult.SUCCESS));
+        when(authService.loginWithDetails(eq(playerUuid), eq("TestPlayer"), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(LoginService.LoginOutcome.of(AuthResult.SUCCESS)));
 
         commandExecutor.executeLogin(playerUuid, "TestPlayer", "Pass123456!".toCharArray(), "127.0.0.1").join();
 
         verify(restrictionAdapter).setPlayerAuthenticated(playerUuid);
         verify(platform).sendMessage(eq(playerUuid), anyString());
+    }
+
+    @Test
+    @DisplayName("Successful login notifies the player when failed attempts occurred since the last login")
+    void loginNotifiesAboutPreviousFailedAttempts() {
+        UUID playerUuid = UUID.randomUUID();
+        when(authService.loginWithDetails(eq(playerUuid), eq("TestPlayer"), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(new LoginService.LoginOutcome(AuthResult.SUCCESS, 3)));
+
+        commandExecutor.executeLogin(playerUuid, "TestPlayer", "Pass123456!".toCharArray(), "127.0.0.1").join();
+
+        verify(platform).sendMessage(eq(playerUuid), contains("Successfully logged in"));
+        verify(platform).sendMessage(eq(playerUuid), contains("3"));
     }
 
     @Test
@@ -169,8 +183,8 @@ class UnifiedCommandServiceTest {
     @DisplayName("Accepted temporary password marks the player for the password-change flow")
     void temporaryPasswordLoginMarksPasswordChangeState() {
         UUID playerUuid = UUID.randomUUID();
-        when(authService.login(eq(playerUuid), eq("TestPlayer"), any(), any()))
-                .thenReturn(CompletableFuture.completedFuture(AuthResult.PASSWORD_CHANGE_REQUIRED));
+        when(authService.loginWithDetails(eq(playerUuid), eq("TestPlayer"), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(LoginService.LoginOutcome.of(AuthResult.PASSWORD_CHANGE_REQUIRED)));
 
         commandExecutor.executeLogin(playerUuid, "TestPlayer", "Temporary123".toCharArray(), "127.0.0.1").join();
 
@@ -185,8 +199,8 @@ class UnifiedCommandServiceTest {
         Object oldConnection = new Object();
         Object newConnection = new Object();
         when(platform.currentConnectionToken(playerUuid)).thenReturn(oldConnection, newConnection);
-        when(authService.login(eq(playerUuid), eq("TestPlayer"), any(), any()))
-                .thenReturn(CompletableFuture.completedFuture(AuthResult.SUCCESS));
+        when(authService.loginWithDetails(eq(playerUuid), eq("TestPlayer"), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(LoginService.LoginOutcome.of(AuthResult.SUCCESS)));
 
         commandExecutor.executeLogin(playerUuid, "TestPlayer", "secret".toCharArray(), "127.0.0.1").join();
 
@@ -263,12 +277,12 @@ class UnifiedCommandServiceTest {
         when(authService.getTwoFactorService()).thenReturn(twoFactor);
         Object token = new Object();
         when(platform.currentConnectionToken(playerUuid)).thenReturn(token);
-        when(authService.login(eq(playerUuid), eq("TestPlayer"), any(), any()))
-                .thenReturn(CompletableFuture.completedFuture(AuthResult.TWO_FACTOR_REQUIRED));
+        when(authService.loginWithDetails(eq(playerUuid), eq("TestPlayer"), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(LoginService.LoginOutcome.of(AuthResult.TWO_FACTOR_REQUIRED)));
         when(twoFactor.verifyLogin(eq(playerUuid), eq("111111"), any())).thenReturn(CompletableFuture.completedFuture(
                 new TwoFactorService.Outcome(TwoFactorService.Status.INVALID_CODE, false, null, null, java.util.List.of())));
         when(twoFactor.verifyLogin(eq(playerUuid), eq("222222"), any())).thenReturn(CompletableFuture.completedFuture(
-                new TwoFactorService.Outcome(TwoFactorService.Status.OK, false, null, null, java.util.List.of())));
+                new TwoFactorService.Outcome(TwoFactorService.Status.OK, false, null, null, java.util.List.of(), -1, 2)));
 
         // A code before the password step has nothing to complete.
         commandExecutor.executeTwoFactor(playerUuid, "TestPlayer", new String[]{"222222"}, "127.0.0.1").join();
@@ -282,6 +296,7 @@ class UnifiedCommandServiceTest {
 
         commandExecutor.executeTwoFactor(playerUuid, "TestPlayer", new String[]{"222222"}, "127.0.0.1").join();
         verify(restrictionAdapter).setPlayerAuthenticated(playerUuid);
+        verify(platform).sendMessage(eq(playerUuid), contains("failed login attempt"));
     }
 
     @Test
@@ -291,8 +306,8 @@ class UnifiedCommandServiceTest {
         TwoFactorService twoFactor = mock(TwoFactorService.class);
         when(authService.getTwoFactorService()).thenReturn(twoFactor);
         when(platform.currentConnectionToken(playerUuid)).thenReturn(new Object(), new Object(), new Object());
-        when(authService.login(eq(playerUuid), eq("TestPlayer"), any(), any()))
-                .thenReturn(CompletableFuture.completedFuture(AuthResult.TWO_FACTOR_REQUIRED));
+        when(authService.loginWithDetails(eq(playerUuid), eq("TestPlayer"), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(LoginService.LoginOutcome.of(AuthResult.TWO_FACTOR_REQUIRED)));
 
         commandExecutor.executeLogin(playerUuid, "TestPlayer", "Pass123456!".toCharArray(), "127.0.0.1").join();
         commandExecutor.executeTwoFactor(playerUuid, "TestPlayer", new String[]{"222222"}, "127.0.0.1").join();
@@ -304,8 +319,8 @@ class UnifiedCommandServiceTest {
     @DisplayName("Player state changes run on the thread that owns that player")
     void playerStateChangesAreScheduledForThatPlayer() {
         UUID playerUuid = UUID.randomUUID();
-        when(authService.login(eq(playerUuid), eq("TestPlayer"), any(), any()))
-                .thenReturn(CompletableFuture.completedFuture(AuthResult.SUCCESS));
+        when(authService.loginWithDetails(eq(playerUuid), eq("TestPlayer"), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(LoginService.LoginOutcome.of(AuthResult.SUCCESS)));
 
         commandExecutor.executeLogin(playerUuid, "TestPlayer", "Pass123456!".toCharArray(), "127.0.0.1").join();
 

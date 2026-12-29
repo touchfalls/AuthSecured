@@ -23,6 +23,16 @@ import java.util.concurrent.ConcurrentHashMap;
 public class LoginService {
 
     /**
+     * Outcome of a password login, including how many failed login attempts were recorded
+     * on the account before this successful authentication cleared them.
+     */
+    public record LoginOutcome(AuthResult result, int failedAttempts) {
+        public static LoginOutcome of(AuthResult result) {
+            return new LoginOutcome(result, 0);
+        }
+    }
+
+    /**
      * Outcome of a password check. {@code account} is present only when the
      * supplied password was verified and the account may continue the flow:
      * {@link AuthResult#SUCCESS} or {@link AuthResult#PASSWORD_CHANGE_REQUIRED}.
@@ -81,16 +91,20 @@ public class LoginService {
     }
 
     public CompletableFuture<AuthResult> login(UUID playerUuid, String username, char[] password, byte[] ipHash) {
+        return loginWithDetails(playerUuid, username, password, ipHash).thenApply(LoginOutcome::result);
+    }
+
+    public CompletableFuture<LoginOutcome> loginWithDetails(UUID playerUuid, String username, char[] password, byte[] ipHash) {
         if (ipHash == null || ipHash.length == 0) {
             if (logger != null) {
                 logger.severe("Login rejected because the client IP is unavailable. Check proxy forwarding.");
             }
-            return CompletableFuture.completedFuture(AuthResult.INTERNAL_ERROR);
+            return CompletableFuture.completedFuture(LoginOutcome.of(AuthResult.INTERNAL_ERROR));
         }
         return verifyCredentials(playerUuid, username, password, ipHash)
                 .thenCompose(check -> {
                     if (!check.accepted()) {
-                        return CompletableFuture.completedFuture(check.result());
+                        return CompletableFuture.completedFuture(LoginOutcome.of(check.result()));
                     }
                     Account account = check.account();
                     Instant now = Instant.now();
@@ -98,7 +112,7 @@ public class LoginService {
                         return recordSuccessfulAuthentication(account, check.usernameNormalized(), now)
                                 .thenCompose(v -> securityService.logLoginAttempt(account.getId(), ipHash, true,
                                         "TEMPORARY_PASSWORD_ACCEPTED"))
-                                .thenApply(v -> AuthResult.PASSWORD_CHANGE_REQUIRED);
+                                .thenApply(v -> LoginOutcome.of(AuthResult.PASSWORD_CHANGE_REQUIRED));
                     }
                     return hasTwoFactor(account).thenCompose(twoFactor -> {
                         upgradeHashIfOutdated(account, password);
@@ -106,16 +120,18 @@ public class LoginService {
                             // The password alone is not enough: no session and no reset of the failure
                             // counters until the code is accepted (TwoFactorService).
                             return securityService.logLoginAttempt(account.getId(), ipHash, false, "TWO_FACTOR_PENDING")
-                                    .thenApply(v -> AuthResult.TWO_FACTOR_REQUIRED);
+                                    .thenApply(v -> LoginOutcome.of(AuthResult.TWO_FACTOR_REQUIRED));
                         }
+                        int previousFailures = Math.max(0, account.getFailedLoginAttempts());
                         return completeLogin(account, playerUuid, check.usernameNormalized(), ipHash)
-                                .thenApply(newAddress -> newAddress
-                                        ? AuthResult.SUCCESS_NEW_ADDRESS : AuthResult.SUCCESS);
+                                .thenApply(newAddress -> new LoginOutcome(
+                                        newAddress ? AuthResult.SUCCESS_NEW_ADDRESS : AuthResult.SUCCESS,
+                                        previousFailures));
                     });
                 }).exceptionally(ex -> {
                     if (logger != null) logger.severe("Login failed internally ("
                             + FailureDiagnostics.causeTypes(ex) + "). Sensitive details are hidden.");
-                    return AuthResult.INTERNAL_ERROR;
+                    return LoginOutcome.of(AuthResult.INTERNAL_ERROR);
                 });
     }
 
