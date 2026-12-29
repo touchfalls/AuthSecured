@@ -6,7 +6,7 @@ AuthSecured adds password login and optional two-factor authentication to dedica
 
 - **Server-side only** — no client modifications required.
 - **Built-in two-factor authentication** — compatible with authenticator apps.
-- **EasyAuth migration** — preserve existing accounts and supported passwords.
+- **EasyAuth migration** (since AuthSecured 1.4.0) — preserve existing accounts and supported passwords.
 - **Universal Fabric 26.x support** — one JAR for multiple Minecraft versions.
 - **Flexible storage** — SQLite, PostgreSQL and Redis integration.
 - **Free and open source** — MIT licensed.
@@ -61,7 +61,7 @@ Restrictions are configurable through `config.yml`.
 
 ## Moving from EasyAuth?
 
-Migrate existing accounts directly from an EasyAuth SQLite database without requiring players to reset supported passwords.
+Starting with **AuthSecured 1.4.0**, you can migrate accounts directly from an EasyAuth SQLite database. Players with supported password hashes can keep their existing passwords.
 
 Supported password formats:
 
