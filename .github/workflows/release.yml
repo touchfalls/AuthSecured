@@ -57,6 +57,11 @@ jobs:
           name: release-paper
           path: platform-paper/build/libs/authsecured-paper-*.jar
           if-no-files-found: error
+      - name: Start the Paper JAR on the latest supported server
+        if: vars.MINECRAFT_EULA == 'true'
+        env:
+          MINECRAFT_EULA: ${{ vars.MINECRAFT_EULA }}
+        run: bash scripts/smoke_paper.sh
 
   fabric:
     name: Build Fabric ${{ matrix.minecraft }}
