@@ -44,7 +44,9 @@ public class PlayerCommandListener implements Listener {
 
         if (!allowedCommands().contains(command)) {
             event.setCancelled(true);
-            player.sendMessage(configManager.getMessage("messages.command-blocked", "&cYou must authenticate before using this command!"));
+            @SuppressWarnings("deprecation")
+            String locale = player.getLocale();
+            player.sendMessage(configManager.getMessageForLocale(locale, "messages.command-blocked", "&cYou must authenticate before using this command!"));
         }
     }
 

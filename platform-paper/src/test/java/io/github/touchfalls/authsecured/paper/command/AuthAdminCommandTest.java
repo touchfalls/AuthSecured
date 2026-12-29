@@ -108,4 +108,33 @@ class AuthAdminCommandTest {
         command.onCommand(rcon, null, "authadmin", new String[]{"import", "easyauth", "easyauth.db"});
         verify(rcon).sendMessage("console only");
     }
+
+    @Test
+    @SuppressWarnings("deprecation")
+    void adminResponsesUsePlayersClientLocaleWhenAuthenticated() {
+        DependencyContainer container = mock(DependencyContainer.class);
+        ConfigManager config = mock(ConfigManager.class);
+        var platform = mock(io.github.touchfalls.authsecured.ports.AuthPlatform.class);
+        var restrictions = mock(io.github.touchfalls.authsecured.ports.PlayerRestrictionAdapter.class);
+        var sessions = mock(io.github.touchfalls.authsecured.application.SessionService.class);
+        when(container.getConfigManager()).thenReturn(config);
+        when(container.getPlatform()).thenReturn(platform);
+        when(container.getSessionService()).thenReturn(sessions);
+        when(platform.getRestrictionAdapter()).thenReturn(restrictions);
+        when(sessions.getTimeoutSeconds()).thenReturn(1800L);
+        when(config.getMessageForLocale(eq("ru_ru"), eq("messages.admin-session-current"), anyString(), anyMap()))
+                .thenReturn("Текущий тайм-аут: 1800");
+
+        java.util.UUID playerUuid = java.util.UUID.randomUUID();
+        org.bukkit.entity.Player player = mock(org.bukkit.entity.Player.class);
+        when(player.getUniqueId()).thenReturn(playerUuid);
+        when(player.getLocale()).thenReturn("ru_ru");
+        when(player.hasPermission("authsecured.admin.session")).thenReturn(true);
+        when(restrictions.isAuthenticated(playerUuid)).thenReturn(true);
+
+        AuthAdminCommand command = new AuthAdminCommand(container, null, mock(PaperScheduler.class));
+        command.onCommand(player, null, "authadmin", new String[]{"session", "gettimeout"});
+
+        verify(player).sendMessage("Текущий тайм-аут: 1800");
+    }
 }

@@ -47,12 +47,12 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
             if (password != null) Arrays.fill(password, ' ');
             if (confirmPassword != null) Arrays.fill(confirmPassword, ' ');
             platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid,
-                    localizationManager.getMessage("messages.already-authenticated", "&cYou are already authenticated!")));
+                    message(playerUuid, "messages.already-authenticated", "&cYou are already authenticated!")));
             return CompletableFuture.completedFuture(null);
         }
         if (!Arrays.equals(password, confirmPassword)) {
             platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid,
-                    localizationManager.getMessage("messages.passwords-dont-match", "§cPasswords do not match!")));
+                    message(playerUuid, "messages.passwords-dont-match", "§cPasswords do not match!")));
             if (password != null) Arrays.fill(password, ' ');
             if (confirmPassword != null) Arrays.fill(confirmPassword, ' ');
             return CompletableFuture.completedFuture(null);
@@ -67,7 +67,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                     if (result == AuthResult.SUCCESS) {
                         platform.getRestrictionAdapter().setPlayerAuthenticated(playerUuid);
                         clearAuthenticationTimeout(playerUuid);
-                        platform.sendMessage(playerUuid, localizationManager.getMessage("messages.register-success"));
+                        platform.sendMessage(playerUuid, message(playerUuid, "messages.register-success"));
                     } else {
                         String msgKey = switch (result) {
                             case ALREADY_REGISTERED -> "messages.already-registered";
@@ -75,13 +75,13 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                             case RATE_LIMITED -> "messages.rate-limited";
                             default -> "messages.error";
                         };
-                        platform.sendMessage(playerUuid, localizationManager.getMessage(msgKey, "",
+                        platform.sendMessage(playerUuid, message(playerUuid, msgKey, "",
                                 Map.of("min", String.valueOf(authService.getPasswordMinLength()))));
                     }
                 }))
                 .exceptionally(throwable -> {
                     logFailure("Registration command", throwable);
-                    platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid, localizationManager.getMessage("messages.error")));
+                    platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid, message(playerUuid, "messages.error")));
                     return null;
                 })
                 .whenComplete((v, ex) -> {
@@ -95,7 +95,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
         if (platform.getRestrictionAdapter().isAuthenticated(playerUuid)) {
             if (password != null) Arrays.fill(password, ' ');
             platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid,
-                    localizationManager.getMessage("messages.already-authenticated", "&cYou are already logged in!")));
+                    message(playerUuid, "messages.already-authenticated", "&cYou are already logged in!")));
             return CompletableFuture.completedFuture(null);
         }
         byte[] ipHash = ipHashService.hashIp(ipAddress);
@@ -108,16 +108,16 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                     if (result == AuthResult.SUCCESS || result == AuthResult.SUCCESS_NEW_ADDRESS) {
                         platform.getRestrictionAdapter().setPlayerAuthenticated(playerUuid);
                         clearAuthenticationTimeout(playerUuid);
-                        platform.sendMessage(playerUuid, localizationManager.getMessage("messages.login-success"));
+                        platform.sendMessage(playerUuid, message(playerUuid, "messages.login-success"));
                         if (result == AuthResult.SUCCESS_NEW_ADDRESS) {
-                            platform.sendMessage(playerUuid, localizationManager.getMessage("messages.login-new-address",
+                            platform.sendMessage(playerUuid, message(playerUuid, "messages.login-new-address",
                                     "&eYou logged in from a different address than last time. "
                                             + "If this was not you, change your password."));
                         }
                     } else if (result == AuthResult.TWO_FACTOR_REQUIRED) {
                         pendingTwoFactor.put(playerUuid, new PendingTwoFactor(connectionToken,
                                 Instant.now().plus(TWO_FACTOR_WINDOW)));
-                        platform.sendMessage(playerUuid, localizationManager.getMessage("messages.two-factor-required"));
+                        platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-required"));
                     } else {
                         if (result == AuthResult.PASSWORD_CHANGE_REQUIRED) {
                             platform.getRestrictionAdapter().setPasswordChangeRequired(playerUuid);
@@ -130,13 +130,13 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                             case TEMPORARY_PASSWORD_EXPIRED -> "messages.temporary-password-expired";
                             default -> "messages.error";
                         };
-                        platform.sendMessage(playerUuid, localizationManager.getMessage(msgKey, "",
+                        platform.sendMessage(playerUuid, message(playerUuid, msgKey, "",
                                 Map.of("min", String.valueOf(authService.getPasswordMinLength()))));
                     }
                 }))
                 .exceptionally(throwable -> {
                     logFailure("Login command", throwable);
-                    platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid, localizationManager.getMessage("messages.error")));
+                    platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid, message(playerUuid, "messages.error")));
                     return null;
                 })
                 .whenComplete((v, ex) -> {
@@ -153,7 +153,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
             if (oldPassword != null) Arrays.fill(oldPassword, ' ');
             if (newPassword != null) Arrays.fill(newPassword, ' ');
             platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid,
-                    localizationManager.getMessage("messages.changepass-login-first",
+                    message(playerUuid, "messages.changepass-login-first",
                             "&cLog in with /login <password> before changing your password.")));
             return CompletableFuture.completedFuture(null);
         }
@@ -167,7 +167,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                     if (result == AuthResult.SUCCESS) {
                         platform.getRestrictionAdapter().setPlayerAuthenticated(playerUuid);
                         clearAuthenticationTimeout(playerUuid);
-                        platform.sendMessage(playerUuid, localizationManager.getMessage("messages.changepass-success"));
+                        platform.sendMessage(playerUuid, message(playerUuid, "messages.changepass-success"));
                     } else {
                         String msgKey = switch (result) {
                             case INVALID_PASSWORD, ACCOUNT_NOT_FOUND -> "messages.old-password-invalid";
@@ -178,13 +178,13 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                             case TEMPORARY_PASSWORD_EXPIRED -> "messages.temporary-password-expired";
                             default -> "messages.error";
                         };
-                        platform.sendMessage(playerUuid, localizationManager.getMessage(msgKey, "",
+                        platform.sendMessage(playerUuid, message(playerUuid, msgKey, "",
                                 Map.of("min", String.valueOf(authService.getPasswordMinLength()))));
                     }
                 }))
                 .exceptionally(throwable -> {
                     logFailure("Password change command", throwable);
-                    platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid, localizationManager.getMessage("messages.error")));
+                    platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid, message(playerUuid, "messages.error")));
                     return null;
                 })
                 .whenComplete((v, ex) -> {
@@ -202,7 +202,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
     public CompletableFuture<Void> executeLogout(UUID playerUuid) {
         if (!platform.getRestrictionAdapter().isAuthenticated(playerUuid)) {
             platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid,
-                    localizationManager.getMessage("messages.must-auth", "&cYou are not authenticated!")));
+                    message(playerUuid, "messages.must-auth", "&cYou are not authenticated!")));
             return CompletableFuture.completedFuture(null);
         }
         return authService.revokeSavedSessions(playerUuid)
@@ -212,7 +212,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                         authenticationTimeoutService.start(playerUuid);
                     }
                     String key = throwable == null ? "messages.logged-out" : "messages.error";
-                    platform.sendMessage(playerUuid, localizationManager.getMessage(key));
+                    platform.sendMessage(playerUuid, message(playerUuid, key));
                 }));
     }
 
@@ -249,12 +249,12 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                             pendingTwoFactor.remove(playerUuid);
                             platform.getRestrictionAdapter().setPlayerAuthenticated(playerUuid);
                             clearAuthenticationTimeout(playerUuid);
-                            platform.sendMessage(playerUuid, localizationManager.getMessage("messages.login-success"));
+                            platform.sendMessage(playerUuid, message(playerUuid, "messages.login-success"));
                             if (outcome.newAddress()) {
-                                platform.sendMessage(playerUuid, localizationManager.getMessage("messages.login-new-address"));
+                                platform.sendMessage(playerUuid, message(playerUuid, "messages.login-new-address"));
                             }
                         } else {
-                            platform.sendMessage(playerUuid, localizationManager.getMessage(twoFactorKey(outcome.status())));
+                            platform.sendMessage(playerUuid, message(playerUuid, twoFactorKey(outcome.status())));
                         }
                     }))
                     .exceptionally(throwable -> twoFactorFailed(playerUuid, throwable));
@@ -268,7 +268,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
             case "status", "" -> {
                 return twoFactor.isEnabled(playerUuid)
                         .thenAccept(enabled -> platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid,
-                                localizationManager.getMessage(enabled
+                                message(playerUuid, enabled
                                         ? "messages.two-factor-status-on" : "messages.two-factor-status-off"))))
                         .exceptionally(throwable -> twoFactorFailed(playerUuid, throwable));
             }
@@ -279,25 +279,25 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
         }
         return result.thenAccept(outcome -> platform.runTaskForPlayer(playerUuid, () -> {
                     if (outcome.status() != TwoFactorService.Status.OK) {
-                        platform.sendMessage(playerUuid, localizationManager.getMessage(twoFactorKey(outcome.status())));
+                        platform.sendMessage(playerUuid, message(playerUuid, twoFactorKey(outcome.status())));
                     } else if ("enable".equals(first)) {
-                        platform.sendMessage(playerUuid, localizationManager.getMessage("messages.two-factor-setup", "",
+                        platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-setup", "",
                                 Map.of("secret", outcome.secret())));
-                        String linkTemplate = localizationManager.getMessage("messages.two-factor-setup-link", "");
+                        String linkTemplate = message(playerUuid, "messages.two-factor-setup-link", "");
                         int uriIndex = linkTemplate.indexOf("{uri}");
                         if (uriIndex >= 0 && uriIndex + 5 == linkTemplate.length()) {
                             platform.sendCopyableMessage(playerUuid, linkTemplate.substring(0, uriIndex), outcome.uri());
                         } else {
-                            platform.sendMessage(playerUuid, localizationManager.getMessage("messages.two-factor-setup-link", "",
+                            platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-setup-link", "",
                                     Map.of("uri", outcome.uri())));
                         }
-                        platform.sendMessage(playerUuid, localizationManager.getMessage("messages.two-factor-setup-next"));
+                        platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-setup-next"));
                     } else if ("confirm".equals(first)) {
-                        platform.sendMessage(playerUuid, localizationManager.getMessage("messages.two-factor-enabled"));
-                        platform.sendMessage(playerUuid, localizationManager.getMessage("messages.two-factor-backup-codes", "",
+                        platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-enabled"));
+                        platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-backup-codes", "",
                                 Map.of("codes", String.join("  ", outcome.backupCodes()))));
                     } else {
-                        platform.sendMessage(playerUuid, localizationManager.getMessage("messages.two-factor-disabled"));
+                        platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-disabled"));
                     }
                 }))
                 .exceptionally(throwable -> twoFactorFailed(playerUuid, throwable));
@@ -316,7 +316,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
     }
 
     private CompletableFuture<Void> replyTo(UUID playerUuid, String key) {
-        platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid, localizationManager.getMessage(key)));
+        platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid, message(playerUuid, key)));
         return CompletableFuture.completedFuture(null);
     }
 
@@ -330,7 +330,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                 break;
             }
         }
-        platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid, localizationManager.getMessage("messages.error")));
+        platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid, message(playerUuid, "messages.error")));
         return null;
     }
 
@@ -338,36 +338,43 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
     public CompletableFuture<Void> executeSessions(UUID playerUuid, boolean revoke) {
         if (!platform.getRestrictionAdapter().isAuthenticated(playerUuid)) {
             platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid,
-                    localizationManager.getMessage("messages.must-auth", "&cYou are not authenticated!")));
+                    message(playerUuid, "messages.must-auth", "&cYou are not authenticated!")));
             return CompletableFuture.completedFuture(null);
         }
         SessionService sessions = authService.getSessionService();
-        CompletableFuture<String> message = revoke
-                ? authService.revokeSavedSessions(playerUuid)
-                        .thenApply(ignored -> localizationManager.getMessage("messages.sessions-revoked",
-                                "&aAll saved sessions were ended. You stay logged in on this connection."))
-                : sessions.countActiveSessions(playerUuid)
-                        .thenApply(count -> localizationManager.getMessage("messages.sessions-count",
-                                "&eActive saved sessions: &f{count}",
-                                Map.of("count", String.valueOf(count))));
-        return message
-                .exceptionally(throwable -> {
-                    logFailure("Sessions command", throwable);
-                    return localizationManager.getMessage("messages.error");
+        if (revoke) {
+            return authService.revokeSavedSessions(playerUuid)
+                    .whenComplete((ignored, throwable) -> {
+                        if (throwable != null) logFailure("Sessions command", throwable);
+                        platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid,
+                                throwable == null
+                                        ? message(playerUuid, "messages.sessions-revoked",
+                                                "&aAll saved sessions were ended. You stay logged in on this connection.")
+                                        : message(playerUuid, "messages.error")));
+                    });
+        }
+        return sessions.countActiveSessions(playerUuid)
+                .whenComplete((count, throwable) -> {
+                    if (throwable != null) logFailure("Sessions command", throwable);
+                    platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid,
+                            throwable == null
+                                    ? message(playerUuid, "messages.sessions-count",
+                                            "&eActive saved sessions: &f{count}",
+                                            Map.of("count", String.valueOf(count)))
+                                    : message(playerUuid, "messages.error")));
                 })
-                .thenAccept(text -> platform.runTaskForPlayer(playerUuid,
-                        () -> platform.sendMessage(playerUuid, text)));
+                .thenApply(ignored -> null);
     }
 
     @Override
     public void executeAuthStatus(UUID playerUuid) {
         AuthState state = platform.getRestrictionAdapter().getAuthState(playerUuid);
-        String message = state == AuthState.AUTHENTICATED
-                ? localizationManager.getMessage("messages.auth-status-authenticated",
+        String msg = state == AuthState.AUTHENTICATED
+                ? message(playerUuid, "messages.auth-status-authenticated",
                 "&aAuthentication status: authenticated.")
-                : localizationManager.getMessage("messages.auth-status-required",
+                : message(playerUuid, "messages.auth-status-required",
                 "&cAuthentication status: login required.");
-        platform.sendMessage(playerUuid, message);
+        platform.sendMessage(playerUuid, msg);
     }
 
     @Override
@@ -380,8 +387,21 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                 // Keeps the deadline of a player who was still logging in; starts one otherwise.
                 authenticationTimeoutService.ensureStarted(playerUuid);
             }
-            platform.sendMessage(playerUuid, localizationManager.getMessage(messageKey, fallbackMessage));
+            platform.sendMessage(playerUuid, message(playerUuid, messageKey, fallbackMessage));
         });
+    }
+
+    private String message(UUID playerUuid, String key) {
+        return localizationManager.getMessageForLocale(platform.getPlayerLocale(playerUuid), key);
+    }
+
+    private String message(UUID playerUuid, String key, String defaultValue) {
+        return localizationManager.getMessageForLocale(platform.getPlayerLocale(playerUuid), key, defaultValue);
+    }
+
+    private String message(UUID playerUuid, String key, String defaultValue, Map<String, String> placeholders) {
+        return localizationManager.getMessageForLocale(
+                platform.getPlayerLocale(playerUuid), key, defaultValue, placeholders);
     }
 
     private void clearAuthenticationTimeout(UUID playerUuid) {

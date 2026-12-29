@@ -28,9 +28,19 @@ public final class AdminOperations {
             .withZone(ZoneId.systemDefault());
 
     private final DependencyContainer container;
+    private final String locale;
 
     public AdminOperations(DependencyContainer container) {
+        this(container, null);
+    }
+
+    public AdminOperations(DependencyContainer container, String locale) {
         this.container = container;
+        this.locale = locale;
+    }
+
+    public AdminOperations forLocale(String locale) {
+        return new AdminOperations(container, locale);
     }
 
     public long getSessionTimeoutSeconds() {
@@ -348,11 +358,15 @@ public final class AdminOperations {
     }
 
     private String message(String key, String fallback) {
-        return container.getConfigManager().getMessage(key, fallback);
+        return locale == null
+                ? container.getConfigManager().getMessage(key, fallback)
+                : container.getConfigManager().getMessageForLocale(locale, key, fallback);
     }
 
     private String message(String key, String fallback, Map<String, String> placeholders) {
-        return container.getConfigManager().getMessage(key, fallback, placeholders);
+        return locale == null
+                ? container.getConfigManager().getMessage(key, fallback, placeholders)
+                : container.getConfigManager().getMessageForLocale(locale, key, fallback, placeholders);
     }
 
     /**

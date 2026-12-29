@@ -121,7 +121,7 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
                     config.getBoolean("auth.online-mode.trust-proxy-uuid", false))) {
                 restrictionAdapter.setPlayerAuthenticated(uuid);
                 container.getAuthenticationTimeoutService().clear(uuid);
-                player.sendSystemMessage(Component.literal(config.getMessage("messages.auth-bypass",
+                player.sendSystemMessage(Component.literal(message(player, "messages.auth-bypass",
                         "§aOnline-mode active: automatically authenticated!")));
                 return;
             }
@@ -133,16 +133,16 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
                             runForCurrentConnection(uuid, connectionId, () -> {
                                 restrictionAdapter.setPlayerAuthenticated(uuid);
                                 container.getAuthenticationTimeoutService().clear(uuid);
-                                platform.sendMessage(uuid, config.getMessage("messages.session-restored",
+                                platform.sendMessage(uuid, message(uuid, "messages.session-restored",
                                         "§aSession restored automatically!"));
                                 if (result == AuthResult.SUCCESS_NEW_ADDRESS) {
-                                    platform.sendMessage(uuid, config.getMessage("messages.login-new-address", "§eLogin from a new address."));
+                                    platform.sendMessage(uuid, message(uuid, "messages.login-new-address", "§eLogin from a new address."));
                                 }
                             });
                             return java.util.concurrent.CompletableFuture.completedFuture(null);
                         }
                         return container.getAuthService().isRegistered(uuid).thenAccept(registered ->
-                                runForCurrentConnection(uuid, connectionId, () -> platform.sendMessage(uuid, config.getMessage(
+                                runForCurrentConnection(uuid, connectionId, () -> platform.sendMessage(uuid, message(uuid,
                                         registered ? "messages.login-prompt" : "messages.register-prompt",
                                         registered
                                                 ? "§ePlease log in using /login <password>"
@@ -197,7 +197,7 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
                             null,
                             "{\"reason\":\"authentication_deadline\"}"
                     );
-                    platform.disconnectPlayer(uuid, container.getConfigManager().getMessage(
+                    platform.disconnectPlayer(uuid, message(uuid,
                             "messages.authentication-timeout-kick",
                             "§cAuthentication time expired. Reconnect and try again."
                     ));
@@ -209,7 +209,7 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
     private void registerRestrictionEvents() {
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, sender, params) -> {
             if (isRestricted(sender.getUUID(), "restrictions.block-chat", true)) {
-                sender.sendSystemMessage(Component.literal(message("messages.must-auth",
+                sender.sendSystemMessage(Component.literal(message(sender, "messages.must-auth",
                         "§cYou must authenticate before doing this!")));
                 return false;
             }
@@ -319,6 +319,22 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
         return currentContainer != null
                 ? currentContainer.getConfigManager().getMessage(key, fallback)
                 : fallback;
+    }
+
+    public String message(UUID playerUuid, String key, String fallback) {
+        DependencyContainer currentContainer = container;
+        return currentContainer != null
+                ? currentContainer.getConfigManager().getMessageForLocale(
+                        platform.getPlayerLocale(playerUuid), key, fallback)
+                : fallback;
+    }
+
+    public String message(ServerPlayer player, String key, String fallback) {
+        DependencyContainer currentContainer = container;
+        if (currentContainer == null) return fallback;
+        String locale = player != null && player.clientInformation() != null
+                ? player.clientInformation().language() : null;
+        return currentContainer.getConfigManager().getMessageForLocale(locale, key, fallback);
     }
 
     private void runForCurrentConnection(UUID uuid, UUID connectionId, Runnable task) {

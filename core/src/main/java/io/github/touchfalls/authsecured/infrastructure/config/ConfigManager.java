@@ -57,7 +57,9 @@ public final class ConfigManager {
             // Publish a complete, immutable snapshot so event threads never see a
             // partially reloaded configuration.
             configValues = Collections.unmodifiableMap(new LinkedHashMap<>(loadedValues));
-            localizationManager.init(valueAsString(loadedValues, "language", "en"));
+            localizationManager.init(
+                    valueAsString(loadedValues, "language", "en"),
+                    valueAsBoolean(loadedValues, "auto-detect-language", true));
             return true;
         } catch (Exception e) {
             logger.severe("Failed to load config.yml; keeping the last valid configuration. "
@@ -103,6 +105,7 @@ public final class ConfigManager {
                 "unlock", "unregister", "resetpassword", "import")) {
             validateInteger(values, "admin.fabric-permission-levels." + operation, 0, 4);
         }
+        validateBoolean(values, "auto-detect-language");
         validateBoolean(values, "notifications.login-failures.enabled");
         validateBoolean(values, "notifications.new-address.enabled");
         validateBoolean(values, "notifications.discord.enabled");
@@ -226,6 +229,11 @@ public final class ConfigManager {
         return value instanceof Number number ? number.intValue() : fallback;
     }
 
+    private static boolean valueAsBoolean(Map<String, Object> values, String path, boolean fallback) {
+        Object value = values.get(path);
+        return value instanceof Boolean flag ? flag : fallback;
+    }
+
     private void saveDefaultIfNotExists(File targetFile, String resourceName) {
         if (!targetFile.exists()) {
             try (InputStream in = getClass().getClassLoader().getResourceAsStream(resourceName)) {
@@ -305,6 +313,15 @@ public final class ConfigManager {
 
     public String getMessage(String path, String defaultValue, Map<String, String> placeholders) {
         return localizationManager.getMessage(path, defaultValue, placeholders);
+    }
+
+    public String getMessageForLocale(String clientLocale, String path, String defaultValue) {
+        return localizationManager.getMessageForLocale(clientLocale, path, defaultValue);
+    }
+
+    public String getMessageForLocale(String clientLocale, String path, String defaultValue,
+                                      Map<String, String> placeholders) {
+        return localizationManager.getMessageForLocale(clientLocale, path, defaultValue, placeholders);
     }
 
     public LocalizationManager getLocalizationManager() {

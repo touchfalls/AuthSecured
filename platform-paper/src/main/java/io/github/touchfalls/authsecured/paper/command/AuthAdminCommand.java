@@ -52,18 +52,18 @@ public final class AuthAdminCommand implements TabExecutor {
         }
         String subCommand = args[0].toLowerCase(Locale.ROOT);
         if (!hasPermission(sender, subCommand)) {
-            sender.sendMessage(container.getConfigManager().getMessage(
+            sender.sendMessage(message(sender,
                     "messages.no-permission", "§cYou do not have permission to use this command."));
             return true;
         }
 
         switch (subCommand) {
-            case "status" -> operations.status().whenComplete((lines, error) -> sendResult(sender, lines, error));
-            case "doctor" -> operations.doctor().whenComplete((lines, error) -> sendResult(sender, lines, error));
+            case "status" -> operationsFor(sender).status().whenComplete((lines, error) -> sendResult(sender, lines, error));
+            case "doctor" -> operationsFor(sender).doctor().whenComplete((lines, error) -> sendResult(sender, lines, error));
             case "notifications" -> handleNotifications(sender, args);
             case "reload" -> {
                 boolean reloaded = operations.reload(actor(sender));
-                sender.sendMessage(message(reloaded ? "messages.admin-reloaded" : "messages.admin-reload-failed",
+                sender.sendMessage(message(sender, reloaded ? "messages.admin-reloaded" : "messages.admin-reload-failed",
                         reloaded ? "&aConfiguration and localization reloaded."
                                 : "&cReload rejected. The previous valid configuration is still active."));
             }
@@ -84,12 +84,12 @@ public final class AuthAdminCommand implements TabExecutor {
 
     private void handleImport(CommandSender sender, String[] args) {
         if (args.length < 3 || !"easyauth".equalsIgnoreCase(args[1])) {
-            sender.sendMessage(message("messages.admin-import-usage",
+            sender.sendMessage(message(sender, "messages.admin-import-usage",
                     "&e/authadmin import easyauth <sqlite-file>"));
             return;
         }
         String path = String.join(" ", Arrays.copyOfRange(args, 2, args.length));
-        operations.importEasyAuth(path, sender instanceof ConsoleCommandSender)
+        operationsFor(sender).importEasyAuth(path, sender instanceof ConsoleCommandSender)
                 .whenComplete((lines, error) -> sendResult(sender, lines, error));
     }
 
@@ -108,41 +108,41 @@ public final class AuthAdminCommand implements TabExecutor {
             sendNotificationsUsage(sender);
             return;
         }
-        operations.testNotifications(channels).whenComplete((lines, error) -> sendResult(sender, lines, error));
+        operationsFor(sender).testNotifications(channels).whenComplete((lines, error) -> sendResult(sender, lines, error));
     }
 
     private void sendNotificationsUsage(CommandSender sender) {
-        sender.sendMessage(message("messages.admin-notifications-usage",
+        sender.sendMessage(message(sender, "messages.admin-notifications-usage",
                 "&e/authadmin notifications test [discord|telegram]"));
     }
 
     private void handleSession(CommandSender sender, String[] args) {
         if (args.length < 2) {
-            sender.sendMessage(message("messages.admin-session-usage",
+            sender.sendMessage(message(sender, "messages.admin-session-usage",
                     "&cUsage: /authadmin session <gettimeout|settimeout <seconds>>"));
             return;
         }
         if ("gettimeout".equalsIgnoreCase(args[1])) {
             long seconds = operations.getSessionTimeoutSeconds();
-            sender.sendMessage(message("messages.admin-session-current",
+            sender.sendMessage(message(sender, "messages.admin-session-current",
                     "&aCurrent session timeout: &e{seconds} seconds.",
                     Map.of("seconds", Long.toString(seconds))));
             return;
         }
         if (!"settimeout".equalsIgnoreCase(args[1]) || args.length != 3) {
-            sender.sendMessage(message("messages.admin-session-set-usage",
+            sender.sendMessage(message(sender, "messages.admin-session-set-usage",
                     "&cUsage: /authadmin session settimeout <seconds>"));
             return;
         }
         try {
             long seconds = Long.parseLong(args[2]);
             operations.setSessionTimeoutSeconds(seconds, actor(sender));
-            sender.sendMessage(message("messages.admin-session-changed",
+            sender.sendMessage(message(sender, "messages.admin-session-changed",
                     "&aSession timeout changed immediately to &e{seconds} seconds&a. "
                             + "Update config.yml to keep it after restart.",
                     Map.of("seconds", Long.toString(seconds))));
         } catch (IllegalArgumentException exception) {
-            sender.sendMessage(message("messages.admin-session-invalid",
+            sender.sendMessage(message(sender, "messages.admin-session-invalid",
                     "&cTimeout must be an integer from 1 to 2592000 seconds."));
         }
     }
@@ -153,7 +153,7 @@ public final class AuthAdminCommand implements TabExecutor {
         try {
             if (args.length >= 2 && "player".equalsIgnoreCase(args[1])) {
                 if (args.length < 3) {
-                    sender.sendMessage(message("messages.admin-audit-player-usage",
+                    sender.sendMessage(message(sender, "messages.admin-audit-player-usage",
                             "&cUsage: /authadmin audit player <name> [limit]"));
                     return;
                 }
@@ -163,28 +163,28 @@ public final class AuthAdminCommand implements TabExecutor {
                 limit = Integer.parseInt(args[1]);
             }
         } catch (NumberFormatException exception) {
-            sender.sendMessage(message("messages.admin-audit-limit-invalid",
+            sender.sendMessage(message(sender, "messages.admin-audit-limit-invalid",
                     "&cAudit limit must be an integer from 1 to 100."));
             return;
         }
         if (limit < 1 || limit > 100) {
-            sender.sendMessage(message("messages.admin-audit-limit-invalid",
+            sender.sendMessage(message(sender, "messages.admin-audit-limit-invalid",
                     "&cAudit limit must be an integer from 1 to 100."));
             return;
         }
-        operations.audit(limit, player).whenComplete((lines, error) -> sendResult(sender, lines, error));
+        operationsFor(sender).audit(limit, player).whenComplete((lines, error) -> sendResult(sender, lines, error));
     }
 
     private void handleTemporaryPassword(CommandSender sender, String[] args) {
         if (args.length != 2) {
-            sender.sendMessage(message("messages.admin-reset-usage",
+            sender.sendMessage(message(sender, "messages.admin-reset-usage",
                     "&cUsage: /authadmin resetpassword <player>"));
             return;
         }
         if (!(sender instanceof Player)) {
             // The console and RCON senders write sendMessage() to the server log;
             // only an in-game sender can receive the password without logging it.
-            sender.sendMessage(message("messages.admin-reset-console-blocked",
+            sender.sendMessage(message(sender, "messages.admin-reset-console-blocked",
                     "&cRun this command in-game. The console and RCON cannot receive "
                             + "the password without writing it to the server log."));
             return;
@@ -192,11 +192,11 @@ public final class AuthAdminCommand implements TabExecutor {
         operations.issueTemporaryPassword(args[1], actor(sender)).whenComplete((reset, error) ->
                 scheduler.schedule(sender, () -> {
                     if (error != null) {
-                        sender.sendMessage(message("messages.admin-reset-failed",
+                        sender.sendMessage(message(sender, "messages.admin-reset-failed",
                                 "&cTemporary password creation failed. Check the server log."));
                         plugin.getLogger().severe("Temporary password creation failed for " + args[1]);
                     } else if (reset == null) {
-                        sender.sendMessage(message("messages.admin-account-not-found", "&cAccount not found."));
+                        sender.sendMessage(message(sender, "messages.admin-account-not-found", "&cAccount not found."));
                     } else {
                         deliverTemporaryPassword(sender, args[1], reset);
                     }
@@ -208,21 +208,21 @@ public final class AuthAdminCommand implements TabExecutor {
         try {
             String passwordText = new String(password);
             // BungeeCord chat components exist on Spigot and Paper; Adventure is Paper-only.
-            TextComponent line = new TextComponent(TextComponent.fromLegacyText(message(
+            TextComponent line = new TextComponent(TextComponent.fromLegacyText(message(sender,
                     "messages.admin-temporary-password-prefix",
                     "&eTemporary password for &f{player}&e: ", Map.of("player", target))));
-            TextComponent secret = new TextComponent(TextComponent.fromLegacyText(message(
+            TextComponent secret = new TextComponent(TextComponent.fromLegacyText(message(sender,
                     "messages.admin-temporary-password-copy", "&f{password}", Map.of("password", passwordText))));
             secret.setClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, passwordText));
-            secret.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new Text(message(
+            secret.setHoverEvent(new HoverEvent(HoverEvent.Action.SHOW_TEXT, new Text(message(sender,
                     "messages.admin-temporary-password-hover", "&aClick to copy the temporary password."))));
             line.addExtra(secret);
             sender.spigot().sendMessage(line);
-            sender.sendMessage(message("messages.admin-temporary-password-expires",
+            sender.sendMessage(message(sender, "messages.admin-temporary-password-expires",
                     "&7Expires at: {expires}. The player must use /changepassword <temporary> <new>.",
                     Map.of("expires", reset.getExpiresAt().toString())));
             if (sender instanceof org.bukkit.entity.Player) {
-                sender.sendMessage(message("messages.admin-temporary-password-warning",
+                sender.sendMessage(message(sender, "messages.admin-temporary-password-warning",
                         "&cThe password stays in your chat history. Clear it with F3 + D, especially when streaming or recording."));
             }
         } finally {
@@ -240,20 +240,20 @@ public final class AuthAdminCommand implements TabExecutor {
                                      Function<String, CompletableFuture<Boolean>> action,
                                      String successKey, String successFallback) {
         if (args.length != 2) {
-            sender.sendMessage(message("messages.admin-player-usage",
+            sender.sendMessage(message(sender, "messages.admin-player-usage",
                     "&cUsage: /authadmin {operation} <player>", Map.of("operation", usage)));
             return;
         }
         action.apply(args[1]).whenComplete((success, error) ->
                 scheduler.schedule(sender, () -> {
                     if (error != null) {
-                        sender.sendMessage(message("messages.admin-operation-failed",
+                        sender.sendMessage(message(sender, "messages.admin-operation-failed",
                                 "&cOperation failed. Check the server log."));
                         plugin.getLogger().severe("AuthSecured admin operation failed: " + usage);
                     } else {
                         sender.sendMessage(Boolean.TRUE.equals(success)
-                                ? message(successKey, successFallback)
-                                : message("messages.admin-account-not-found", "&cAccount not found."));
+                                ? message(sender, successKey, successFallback)
+                                : message(sender, "messages.admin-account-not-found", "&cAccount not found."));
                     }
                 }));
     }
@@ -261,7 +261,7 @@ public final class AuthAdminCommand implements TabExecutor {
     private void sendResult(CommandSender sender, List<String> lines, Throwable error) {
         scheduler.schedule(sender, () -> {
             if (error != null) {
-                sender.sendMessage(message("messages.admin-operation-failed",
+                sender.sendMessage(message(sender, "messages.admin-operation-failed",
                         "&cOperation failed. Check the server log."));
                 plugin.getLogger().severe("AuthSecured administrative query failed.");
             } else {
@@ -328,15 +328,30 @@ public final class AuthAdminCommand implements TabExecutor {
     }
 
     private void sendUsage(CommandSender sender) {
-        sender.sendMessage(message("messages.admin-usage",
+        sender.sendMessage(message(sender, "messages.admin-usage",
                 "&e/authadmin <status|doctor|notifications|reload|session|audit|unlock|unregister|resetpassword|import>"));
     }
 
-    private String message(String key, String fallback) {
-        return container.getConfigManager().getMessage(key, fallback);
+    private AdminOperations operationsFor(CommandSender sender) {
+        return operations.forLocale(locale(sender));
     }
 
-    private String message(String key, String fallback, Map<String, String> placeholders) {
-        return container.getConfigManager().getMessage(key, fallback, placeholders);
+    @SuppressWarnings("deprecation") // Player.locale() is Paper-only; getLocale() also works on Spigot.
+    private static String locale(CommandSender sender) {
+        return sender instanceof Player player ? player.getLocale() : null;
+    }
+
+    private String message(CommandSender sender, String key, String fallback) {
+        String playerLocale = locale(sender);
+        return playerLocale == null
+                ? container.getConfigManager().getMessage(key, fallback)
+                : container.getConfigManager().getMessageForLocale(playerLocale, key, fallback);
+    }
+
+    private String message(CommandSender sender, String key, String fallback, Map<String, String> placeholders) {
+        String playerLocale = locale(sender);
+        return playerLocale == null
+                ? container.getConfigManager().getMessage(key, fallback, placeholders)
+                : container.getConfigManager().getMessageForLocale(playerLocale, key, fallback, placeholders);
     }
 }

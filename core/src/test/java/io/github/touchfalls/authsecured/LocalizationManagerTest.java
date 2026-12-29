@@ -103,6 +103,43 @@ class LocalizationManagerTest {
     }
 
     @Test
+    void autoDetectsPlayerClientLocaleWithServerAndEnglishFallbacks() throws Exception {
+        localizationManager.init("en", true);
+
+        assertTrue(localizationManager.getMessageForLocale("ru_ru", "messages.login-success").contains("успешно"));
+        assertTrue(localizationManager.getMessageForLocale("es_MX", "messages.login-success").contains("exitoso"));
+        assertTrue(localizationManager.getMessageForLocale("fr-CA", "messages.login-success").contains("réussie"));
+        assertTrue(localizationManager.getMessageForLocale("it_it", "messages.login-success").contains("successo"));
+        assertTrue(localizationManager.getMessageForLocale("en_gb", "messages.login-success").contains("Successfully"));
+        // Unsupported client language falls back to server language.
+        assertTrue(localizationManager.getMessageForLocale("de_de", "messages.login-success").contains("Successfully"));
+        // Console / missing locale uses server language.
+        assertTrue(localizationManager.getMessageForLocale(null, "messages.login-success").contains("Successfully"));
+
+        // Server default = ru, unsupported client (de_de) gets ru.
+        localizationManager.init("ru", true);
+        assertTrue(localizationManager.getMessageForLocale("de_de", "messages.login-success").contains("успешно"));
+        assertTrue(localizationManager.getMessageForLocale("fr_fr", "messages.login-success").contains("réussie"));
+
+        // Missing key in client language falls back to server language, then English.
+        File frenchFile = new File(tempFolder, "lang/messages_fr.yml");
+        Files.writeString(frenchFile.toPath(), "messages:\n  custom-only-en: ''\n");
+        File russianFile = new File(tempFolder, "lang/messages_ru.yml");
+        Files.writeString(russianFile.toPath(), "messages:\n  server-custom: '&eСерверная строка'\n");
+        File englishFile = new File(tempFolder, "lang/messages_en.yml");
+        Files.writeString(englishFile.toPath(), "messages:\n  english-custom: '&eEnglish fallback'\n");
+        localizationManager.init("ru", true);
+        assertTrue(localizationManager.getMessageForLocale("fr_fr", "messages.server-custom").contains("Серверная строка"));
+        assertTrue(localizationManager.getMessageForLocale("fr_fr", "messages.english-custom").contains("English fallback"));
+
+        // Disabling auto-detect forces server language for every client locale.
+        localizationManager.init("ru", false);
+        assertFalse(localizationManager.isAutoDetectLanguage());
+        assertEquals("ru", localizationManager.resolveLanguage("en_us"));
+        assertTrue(localizationManager.getMessageForLocale("en_us", "messages.login-success").contains("успешно"));
+    }
+
+    @Test
     void twoFactorSetupLinkPreservesQueryParametersInEveryLanguage() {
         String uri = "otpauth://totp/AuthSecured:Steve?secret=ABC&issuer=AuthSecured&algorithm=SHA1&digits=6&period=30";
         for (String language : BUNDLED_LANGUAGES) {

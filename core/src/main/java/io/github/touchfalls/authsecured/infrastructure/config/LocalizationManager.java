@@ -10,73 +10,79 @@ import java.io.FileInputStream;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 public class LocalizationManager {
 
+    private static final List<String> SUPPORTED_LANGUAGES = List.of("en", "ru", "es", "it", "fr");
+    private static final Set<String> SUPPORTED_LANGUAGE_SET = Set.copyOf(SUPPORTED_LANGUAGES);
+
+    private record Snapshot(
+            String defaultLanguage,
+            boolean autoDetectLanguage,
+            Map<String, Map<String, Object>> fileMessages,
+            Map<String, Map<String, Object>> bundledMessages) {
+    }
+
     private final File dataFolder;
     private final PlatformLogger logger;
-    private volatile Map<String, Object> defaultMessagesMap = Collections.emptyMap();
-    private volatile Map<String, Object> bundledDefaultMessagesMap = Collections.emptyMap();
-    private volatile Map<String, Object> activeMessagesMap = Collections.emptyMap();
-    private volatile Map<String, Object> bundledActiveMessagesMap = Collections.emptyMap();
-    private String currentLanguage = "en";
+    private volatile Snapshot snapshot = new Snapshot("en", true, Map.of(), Map.of());
 
     public LocalizationManager(File dataFolder, String langCode, PlatformLogger logger) {
         this.dataFolder = dataFolder;
         this.logger = logger;
-        init(langCode);
+        init(langCode, true);
     }
 
     public void init(String langCode) {
-        this.defaultMessagesMap = Collections.emptyMap();
-        this.activeMessagesMap = Collections.emptyMap();
+        init(langCode, snapshot.autoDetectLanguage());
+    }
+
+    public void init(String langCode, boolean autoDetectLanguage) {
         File langDir = new File(dataFolder, "lang");
         if (!langDir.exists()) {
             langDir.mkdirs();
         }
 
-        saveDefaultIfNotExists("lang/messages_en.yml", new File(langDir, "messages_en.yml"));
-        saveDefaultIfNotExists("lang/messages_ru.yml", new File(langDir, "messages_ru.yml"));
-        saveDefaultIfNotExists("lang/messages_es.yml", new File(langDir, "messages_es.yml"));
-        saveDefaultIfNotExists("lang/messages_it.yml", new File(langDir, "messages_it.yml"));
-        saveDefaultIfNotExists("lang/messages_fr.yml", new File(langDir, "messages_fr.yml"));
+        for (String language : SUPPORTED_LANGUAGES) {
+            saveDefaultIfNotExists("lang/messages_" + language + ".yml",
+                    new File(langDir, "messages_" + language + ".yml"));
+        }
 
-        this.currentLanguage = (langCode != null && !langCode.isBlank())
+        String defaultLanguage = (langCode != null && !langCode.isBlank())
                 ? langCode.toLowerCase(Locale.ROOT) : "en";
 
         Yaml yaml = new Yaml(new SafeConstructor(new LoaderOptions()));
-        this.bundledDefaultMessagesMap = loadBundledMessages(yaml, "lang/messages_en.yml");
-        this.bundledActiveMessagesMap = loadBundledMessages(
-                yaml, "lang/messages_" + currentLanguage + ".yml");
-        File defaultFile = new File(langDir, "messages_en.yml");
-        if (defaultFile.exists()) {
-            try (InputStream is = new FileInputStream(defaultFile)) {
-                Map<String, Object> loaded = yaml.load(is);
-                if (loaded != null) this.defaultMessagesMap = loaded;
-            } catch (Exception e) {
-                logger.severe("Failed to load default localization messages_en.yml.");
+        Map<String, Map<String, Object>> fileMessages = new LinkedHashMap<>();
+        Map<String, Map<String, Object>> bundledMessages = new LinkedHashMap<>();
+
+        for (String language : SUPPORTED_LANGUAGES) {
+            bundledMessages.put(language, loadBundledMessages(yaml, "lang/messages_" + language + ".yml"));
+            File file = new File(langDir, "messages_" + language + ".yml");
+            if (language.equals(defaultLanguage) && !file.exists()) {
+                file = new File(dataFolder, "messages.yml");
             }
+            fileMessages.put(language, loadFileMessages(yaml, file, "en".equals(language)));
         }
 
-        File activeFile = new File(langDir, "messages_" + currentLanguage + ".yml");
-        if (!activeFile.exists()) {
-            activeFile = new File(dataFolder, "messages.yml");
+        if (!SUPPORTED_LANGUAGE_SET.contains(defaultLanguage)) {
+            bundledMessages.put(defaultLanguage, loadBundledMessages(yaml, "lang/messages_" + defaultLanguage + ".yml"));
+            File file = new File(langDir, "messages_" + defaultLanguage + ".yml");
+            if (!file.exists()) {
+                file = new File(dataFolder, "messages.yml");
+            }
+            fileMessages.put(defaultLanguage, loadFileMessages(yaml, file, false));
         }
 
-        if (activeFile.exists()) {
-            try (InputStream is = new FileInputStream(activeFile)) {
-                Map<String, Object> loaded = yaml.load(is);
-                if (loaded != null) this.activeMessagesMap = loaded;
-            } catch (Exception e) {
-                logger.warning("Failed to load active localization " + activeFile.getName()
-                        + "; falling back to the bundled translation.");
-                this.activeMessagesMap = Collections.emptyMap();
-            }
-        } else {
-            this.activeMessagesMap = this.defaultMessagesMap;
-        }
+        this.snapshot = new Snapshot(
+                defaultLanguage,
+                autoDetectLanguage,
+                Collections.unmodifiableMap(fileMessages),
+                Collections.unmodifiableMap(bundledMessages));
     }
 
     public String getMessage(String path) {
@@ -88,15 +94,27 @@ public class LocalizationManager {
     }
 
     public String getMessage(String path, String defaultValue, Map<String, String> placeholders) {
-        Object val = getNestedValue(activeMessagesMap, path);
-        if (val == null) {
-            val = getNestedValue(bundledActiveMessagesMap, path);
+        return getMessageForLocale(null, path, defaultValue, placeholders);
+    }
+
+    public String getMessageForLocale(String clientLocale, String path) {
+        return getMessageForLocale(clientLocale, path, "", null);
+    }
+
+    public String getMessageForLocale(String clientLocale, String path, String defaultValue) {
+        return getMessageForLocale(clientLocale, path, defaultValue, null);
+    }
+
+    public String getMessageForLocale(String clientLocale, String path, String defaultValue,
+                                      Map<String, String> placeholders) {
+        Snapshot current = this.snapshot;
+        String target = resolveLanguage(current, clientLocale);
+        Object val = lookupLanguage(current, target, path);
+        if (val == null && !target.equals(current.defaultLanguage())) {
+            val = lookupLanguage(current, current.defaultLanguage(), path);
         }
-        if (val == null) {
-            val = getNestedValue(defaultMessagesMap, path);
-        }
-        if (val == null) {
-            val = getNestedValue(bundledDefaultMessagesMap, path);
+        if (val == null && !"en".equals(target) && !"en".equals(current.defaultLanguage())) {
+            val = lookupLanguage(current, "en", path);
         }
 
         String rawStr = colorize(val instanceof String s ? s : defaultValue);
@@ -110,8 +128,65 @@ public class LocalizationManager {
         return rawStr;
     }
 
+    public String resolveLanguage(String clientLocale) {
+        return resolveLanguage(this.snapshot, clientLocale);
+    }
+
+    private static String resolveLanguage(Snapshot current, String clientLocale) {
+        if (!current.autoDetectLanguage() || clientLocale == null || clientLocale.isBlank()) {
+            return current.defaultLanguage();
+        }
+        String normalized = clientLocale.strip().toLowerCase(Locale.ROOT);
+        int separator = indexOfSeparator(normalized);
+        String primary = separator < 0 ? normalized : normalized.substring(0, separator);
+        return SUPPORTED_LANGUAGE_SET.contains(primary) ? primary : current.defaultLanguage();
+    }
+
+    private static int indexOfSeparator(String locale) {
+        for (int i = 0; i < locale.length(); i++) {
+            char c = locale.charAt(i);
+            if (c == '_' || c == '-') return i;
+        }
+        return -1;
+    }
+
+    private Object lookupLanguage(Snapshot current, String language, String path) {
+        Object val = getNestedValue(current.fileMessages().get(language), path);
+        if (val == null) {
+            val = getNestedValue(current.bundledMessages().get(language), path);
+        }
+        return val;
+    }
+
     public String getCurrentLanguage() {
-        return currentLanguage;
+        return snapshot.defaultLanguage();
+    }
+
+    public boolean isAutoDetectLanguage() {
+        return snapshot.autoDetectLanguage();
+    }
+
+    private Map<String, Object> loadFileMessages(Yaml yaml, File file, boolean severeOnFailure) {
+        if (!file.exists()) {
+            return Collections.emptyMap();
+        }
+        try (InputStream is = new FileInputStream(file)) {
+            Object loaded = yaml.load(is);
+            if (loaded instanceof Map<?, ?> map) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> cast = (Map<String, Object>) map;
+                return cast;
+            }
+            return Collections.emptyMap();
+        } catch (Exception e) {
+            if (severeOnFailure) {
+                logger.severe("Failed to load default localization " + file.getName() + ".");
+            } else {
+                logger.warning("Failed to load localization " + file.getName()
+                        + "; falling back to the bundled translation.");
+            }
+            return Collections.emptyMap();
+        }
     }
 
     private String colorize(String message) {

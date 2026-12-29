@@ -28,7 +28,7 @@ public abstract class CommandsLegacyMixin {
         if (mod != null && player != null
                 && mod.isCommandBlocked(player.getUUID(), parseResults.getReader().getString())) {
             callback.cancel();
-            player.sendSystemMessage(Component.literal(mod.message("messages.command-blocked",
+            player.sendSystemMessage(Component.literal(mod.message(player, "messages.command-blocked",
                     "§cYou must authenticate before using this command!")));
         }
     }

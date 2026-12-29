@@ -29,8 +29,10 @@ public class RegisterCommand implements CommandExecutor {
             return true;
         }
         if (args.length < 2) {
-            player.sendMessage(configManager.getMessage(
-                    "messages.register-usage", "&cUsage: /register <password> <confirmPassword>"));
+            @SuppressWarnings("deprecation")
+            String locale = player.getLocale();
+            player.sendMessage(configManager.getMessageForLocale(
+                    locale, "messages.register-usage", "&cUsage: /register <password> <confirmPassword>"));
             return true;
         }
 

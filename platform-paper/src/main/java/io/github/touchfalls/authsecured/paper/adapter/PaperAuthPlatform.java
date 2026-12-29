@@ -105,6 +105,13 @@ public class PaperAuthPlatform implements AuthPlatform {
     }
 
     @Override
+    @SuppressWarnings("deprecation") // Player.locale() is Paper-only; getLocale() also works on Spigot.
+    public String getPlayerLocale(UUID playerUuid) {
+        Player player = Bukkit.getPlayer(playerUuid);
+        return player != null && player.isOnline() ? player.getLocale() : null;
+    }
+
+    @Override
     public Object currentConnectionToken(UUID playerUuid) {
         // A reconnecting player gets a new Player instance; its identity is a safe token.
         return Bukkit.getPlayer(playerUuid);

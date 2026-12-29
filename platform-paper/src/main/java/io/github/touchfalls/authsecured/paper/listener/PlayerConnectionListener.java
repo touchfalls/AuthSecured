@@ -89,7 +89,7 @@ public class PlayerConnectionListener implements Listener {
                 configManager.getBoolean("auth.online-mode.trust-proxy-uuid", false))) {
             restrictionManager.setPlayerAuthenticated(uuid);
             authenticationTimeoutService.clear(uuid);
-            player.sendMessage(configManager.getMessage("messages.auth-bypass", "&aOnline-mode active: Automatically authenticated!"));
+            sendLocalized(player, "messages.auth-bypass", "&aOnline-mode active: Automatically authenticated!");
             return;
         }
 
@@ -103,18 +103,18 @@ public class PlayerConnectionListener implements Listener {
                 if (result == AuthResult.SUCCESS || result == AuthResult.SUCCESS_NEW_ADDRESS) {
                     restrictionManager.setPlayerAuthenticated(uuid);
                     authenticationTimeoutService.clear(uuid);
-                    player.sendMessage(configManager.getMessage("messages.session-restored", "&aSession restored automatically!"));
+                    sendLocalized(player, "messages.session-restored", "&aSession restored automatically!");
                     if (result == AuthResult.SUCCESS_NEW_ADDRESS) {
-                        player.sendMessage(configManager.getMessage("messages.login-new-address", "&eLogin from a new address."));
+                        sendLocalized(player, "messages.login-new-address", "&eLogin from a new address.");
                     }
                 } else {
                     authService.isRegistered(uuid).thenAccept(registered -> {
                         scheduler.schedule(player, () -> {
                             if (!isCurrentPlayer(player, uuid)) return;
                             if (registered) {
-                                player.sendMessage(configManager.getMessage("messages.login-prompt", "&ePlease log in using /login <password>"));
+                                sendLocalized(player, "messages.login-prompt", "&ePlease log in using /login <password>");
                             } else {
-                                player.sendMessage(configManager.getMessage("messages.register-prompt", "&ePlease register using /register <password> <password>"));
+                                sendLocalized(player, "messages.register-prompt", "&ePlease register using /register <password> <password>");
                             }
                         });
                     }).exceptionally(ex -> {
@@ -127,6 +127,11 @@ public class PlayerConnectionListener implements Listener {
             plugin.getLogger().severe("Session validation failed for " + playerName + ".");
             return null;
         });
+    }
+
+    @SuppressWarnings("deprecation") // Player.locale() is Paper-only; getLocale() also works on Spigot.
+    private void sendLocalized(Player player, String key, String fallback) {
+        player.sendMessage(configManager.getMessageForLocale(player.getLocale(), key, fallback));
     }
 
     @EventHandler

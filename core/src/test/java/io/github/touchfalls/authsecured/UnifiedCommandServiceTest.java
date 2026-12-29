@@ -336,6 +336,22 @@ class UnifiedCommandServiceTest {
     }
 
     @Test
+    @DisplayName("Player messages follow each player's Minecraft client locale when available")
+    void messagesFollowPlayerClientLocale() {
+        UUID russianPlayer = UUID.randomUUID();
+        UUID germanPlayer = UUID.randomUUID();
+        when(platform.getPlayerLocale(russianPlayer)).thenReturn("ru_ru");
+        when(platform.getPlayerLocale(germanPlayer)).thenReturn("de_de");
+        when(restrictionAdapter.getAuthState(any())).thenReturn(AuthState.AUTHENTICATED);
+
+        commandExecutor.executeAuthStatus(russianPlayer);
+        commandExecutor.executeAuthStatus(germanPlayer);
+
+        verify(platform).sendMessage(eq(russianPlayer), argThat(msg -> msg.contains("вы авторизованы")));
+        verify(platform).sendMessage(eq(germanPlayer), argThat(msg -> msg.contains("authenticated")));
+    }
+
+    @Test
     @DisplayName("2FA enable sends the setup URI as a click-to-copy message")
     void twoFactorEnableSendsCopyableSetupLink() {
         UUID playerUuid = UUID.randomUUID();

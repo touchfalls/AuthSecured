@@ -29,8 +29,10 @@ public class ChangePasswordCommand implements CommandExecutor {
             return true;
         }
         if (args.length < 2) {
-            player.sendMessage(configManager.getMessage(
-                    "messages.changepass-usage", "&cUsage: /changepassword <oldPassword> <newPassword>"));
+            @SuppressWarnings("deprecation")
+            String locale = player.getLocale();
+            player.sendMessage(configManager.getMessageForLocale(
+                    locale, "messages.changepass-usage", "&cUsage: /changepassword <oldPassword> <newPassword>"));
             return true;
         }
 

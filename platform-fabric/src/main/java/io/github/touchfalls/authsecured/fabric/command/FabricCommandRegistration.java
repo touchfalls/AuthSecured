@@ -95,7 +95,7 @@ public final class FabricCommandRegistration {
                             if (!ready(mod, player)) return 0;
                             String[] parts = splitTokens(StringArgumentType.getString(context, "passwords"));
                             if (parts == null) {
-                                send(context.getSource(), message(mod, "messages.register-usage",
+                                send(context.getSource(), message(mod, context.getSource(), "messages.register-usage",
                                         "§cUsage: /register <password> <confirmPassword>"));
                                 return 0;
                             }
@@ -124,7 +124,7 @@ public final class FabricCommandRegistration {
                             if (!ready(mod, player)) return 0;
                             String[] parts = splitTokens(StringArgumentType.getString(context, "passwords"));
                             if (parts == null) {
-                                send(context.getSource(), message(mod, "messages.changepass-usage",
+                                send(context.getSource(), message(mod, context.getSource(), "messages.changepass-usage",
                                         "§cUsage: /changepassword <oldPassword> <newPassword>"));
                                 return 0;
                             }
@@ -192,29 +192,29 @@ public final class FabricCommandRegistration {
 
         root.then(Commands.literal("status")
                 .requires(permitted(mod, "status", 2))
-                .executes(context -> completeLines(mod, context.getSource(), operations(mod).status())));
+                .executes(context -> completeLines(mod, context.getSource(), operations(mod, context.getSource()).status())));
         root.then(Commands.literal("doctor")
                 .requires(permitted(mod, "doctor", 3))
-                .executes(context -> completeLines(mod, context.getSource(), operations(mod).doctor())));
+                .executes(context -> completeLines(mod, context.getSource(), operations(mod, context.getSource()).doctor())));
         root.then(Commands.literal("notifications")
                 .requires(permitted(mod, "notifications", 3))
                 .executes(context -> {
-                    send(context.getSource(), message(mod, "messages.admin-notifications-usage",
+                    send(context.getSource(), message(mod, context.getSource(), "messages.admin-notifications-usage",
                             "&e/authadmin notifications test [discord|telegram]"));
                     return 1;
                 })
                 .then(Commands.literal("test")
                         .executes(context -> completeLines(mod, context.getSource(),
-                                operations(mod).testNotifications(List.of(Channel.values()))))
+                                operations(mod, context.getSource()).testNotifications(List.of(Channel.values()))))
                         .then(Commands.literal("discord").executes(context -> completeLines(mod, context.getSource(),
-                                operations(mod).testNotifications(List.of(Channel.DISCORD)))))
+                                operations(mod, context.getSource()).testNotifications(List.of(Channel.DISCORD)))))
                         .then(Commands.literal("telegram").executes(context -> completeLines(mod, context.getSource(),
-                                operations(mod).testNotifications(List.of(Channel.TELEGRAM)))))));
+                                operations(mod, context.getSource()).testNotifications(List.of(Channel.TELEGRAM)))))));
         root.then(Commands.literal("reload")
                 .requires(permitted(mod, "reload", 3))
                 .executes(context -> {
-                    boolean reloaded = operations(mod).reload(actor(context.getSource()));
-                    send(context.getSource(), message(mod,
+                    boolean reloaded = operations(mod, context.getSource()).reload(actor(context.getSource()));
+                    send(context.getSource(), message(mod, context.getSource(),
                             reloaded ? "messages.admin-reloaded" : "messages.admin-reload-failed",
                             reloaded ? "&aConfiguration and localization reloaded."
                                     : "&cReload rejected. The previous valid configuration is still active."));
@@ -224,17 +224,17 @@ public final class FabricCommandRegistration {
         root.then(Commands.literal("session")
                 .requires(permitted(mod, "session", 3))
                 .then(Commands.literal("gettimeout").executes(context -> {
-                    send(context.getSource(), message(mod, "messages.admin-session-current",
+                    send(context.getSource(), message(mod, context.getSource(), "messages.admin-session-current",
                             "&aCurrent session timeout: &e{seconds} seconds.", Map.of(
-                                    "seconds", Long.toString(operations(mod).getSessionTimeoutSeconds()))));
+                                    "seconds", Long.toString(operations(mod, context.getSource()).getSessionTimeoutSeconds()))));
                     return 1;
                 }))
                 .then(Commands.literal("settimeout")
                         .then(Commands.argument("seconds", positiveInteger(2_592_000))
                                 .executes(context -> {
                                     int seconds = IntegerArgumentType.getInteger(context, "seconds");
-                                    operations(mod).setSessionTimeoutSeconds(seconds, actor(context.getSource()));
-                                    send(context.getSource(), message(mod, "messages.admin-session-changed",
+                                    operations(mod, context.getSource()).setSessionTimeoutSeconds(seconds, actor(context.getSource()));
+                                    send(context.getSource(), message(mod, context.getSource(), "messages.admin-session-changed",
                                             "&aSession timeout changed immediately to &e{seconds} seconds&a. "
                                                     + "Update config.yml to keep it after restart.",
                                             Map.of("seconds", Integer.toString(seconds))));
@@ -243,24 +243,24 @@ public final class FabricCommandRegistration {
 
         root.then(Commands.literal("audit")
                 .requires(permitted(mod, "audit", 3))
-                .executes(context -> completeLines(mod, context.getSource(), operations(mod).audit(10, null)))
+                .executes(context -> completeLines(mod, context.getSource(), operations(mod, context.getSource()).audit(10, null)))
                 .then(Commands.argument("limit", positiveInteger(100))
-                        .executes(context -> completeLines(mod, context.getSource(), operations(mod).audit(
+                        .executes(context -> completeLines(mod, context.getSource(), operations(mod, context.getSource()).audit(
                                 IntegerArgumentType.getInteger(context, "limit"), null))))
                 .then(Commands.literal("player")
                         .then(playerArgument("player")
-                                .executes(context -> completeLines(mod, context.getSource(), operations(mod).audit(
+                                .executes(context -> completeLines(mod, context.getSource(), operations(mod, context.getSource()).audit(
                                         10, StringArgumentType.getString(context, "player"))))
                                 .then(Commands.argument("limit", positiveInteger(100))
-                                        .executes(context -> completeLines(mod, context.getSource(), operations(mod).audit(
+                                        .executes(context -> completeLines(mod, context.getSource(), operations(mod, context.getSource()).audit(
                                                 IntegerArgumentType.getInteger(context, "limit"),
                                                 StringArgumentType.getString(context, "player"))))))));
 
-        root.then(playerBooleanCommand(mod, "unlock", 3, (player, actor) ->
-                operations(mod).unlock(player, actor),
+        root.then(playerBooleanCommand(mod, "unlock", 3, (source, player, actor) ->
+                operations(mod, source).unlock(player, actor),
                 "messages.admin-account-unlocked", "&aAccount unlocked."));
-        root.then(playerBooleanCommand(mod, "unregister", 4, (player, actor) ->
-                operations(mod).unregister(player, actor),
+        root.then(playerBooleanCommand(mod, "unregister", 4, (source, player, actor) ->
+                operations(mod, source).unregister(player, actor),
                 "messages.admin-account-unregistered", "&aAccount unregistered."));
 
         root.then(Commands.literal("resetpassword")
@@ -269,13 +269,13 @@ public final class FabricCommandRegistration {
                     if (!context.getSource().isPlayer()) {
                         // The console and RCON responses are written to the server log;
                         // only an in-game sender can receive the password without logging it.
-                        send(context.getSource(), message(mod, "messages.admin-reset-console-blocked",
+                        send(context.getSource(), message(mod, context.getSource(), "messages.admin-reset-console-blocked",
                                 "&cRun this command in-game. The console and RCON cannot receive "
                                         + "the password without writing it to the server log."));
                         return 1;
                     }
                     String player = StringArgumentType.getString(context, "player");
-                    operations(mod).issueTemporaryPassword(player, actor(context.getSource())).whenComplete((reset, error) ->
+                    operations(mod, context.getSource()).issueTemporaryPassword(player, actor(context.getSource())).whenComplete((reset, error) ->
                             context.getSource().getServer().execute(() -> deliverTemporaryPassword(
                                     mod, context.getSource(), player, reset, error)));
                     return 1;
@@ -284,32 +284,37 @@ public final class FabricCommandRegistration {
         root.then(Commands.literal("import")
                 .requires(permitted(mod, "import", 4))
                 .executes(context -> {
-                    send(context.getSource(), message(mod, "messages.admin-import-usage",
+                    send(context.getSource(), message(mod, context.getSource(), "messages.admin-import-usage",
                             "&e/authadmin import easyauth <sqlite-file>"));
                     return 1;
                 })
                 .then(Commands.literal("easyauth")
                         .then(Commands.argument("path", greedyString())
                                 .executes(context -> completeLines(mod, context.getSource(),
-                                        operations(mod).importEasyAuth(
+                                        operations(mod, context.getSource()).importEasyAuth(
                                                 StringArgumentType.getString(context, "path"),
                                                 isLocalConsole(context.getSource())))))));
 
         dispatcher.register(root);
     }
 
+    @FunctionalInterface
+    private interface PlayerAdminOperation {
+        CompletableFuture<Boolean> run(CommandSourceStack source, String player, java.util.UUID actor);
+    }
+
     private static LiteralArgumentBuilder<CommandSourceStack> playerBooleanCommand(
             AuthSecuredFabricMod mod, String name, int defaultLevel,
-            java.util.function.BiFunction<String, java.util.UUID, CompletableFuture<Boolean>> operation,
+            PlayerAdminOperation operation,
             String successKey, String successFallback) {
         return Commands.literal(name)
                 .requires(permitted(mod, name, defaultLevel))
                 .then(playerArgument("player").executes(context -> {
-                    operation.apply(StringArgumentType.getString(context, "player"), actor(context.getSource()))
+                    operation.run(context.getSource(), StringArgumentType.getString(context, "player"), actor(context.getSource()))
                             .whenComplete((success, error) -> context.getSource().getServer().execute(() ->
                                     send(context.getSource(), error == null && Boolean.TRUE.equals(success)
-                                            ? message(mod, successKey, successFallback)
-                                            : message(mod, "messages.admin-account-not-found-or-failed",
+                                            ? message(mod, context.getSource(), successKey, successFallback)
+                                            : message(mod, context.getSource(), "messages.admin-account-not-found-or-failed",
                                             "&cAccount not found or operation failed."))));
                     return 1;
                 }));
@@ -350,7 +355,7 @@ public final class FabricCommandRegistration {
     private static int completeLines(AuthSecuredFabricMod mod, CommandSourceStack source,
                                      CompletableFuture<List<String>> future) {
         future.whenComplete((lines, error) -> source.getServer().execute(() -> {
-            if (error != null) send(source, message(mod, "messages.admin-operation-failed",
+            if (error != null) send(source, message(mod, source, "messages.admin-operation-failed",
                     "&cOperation failed. Check the server log."));
             else lines.forEach(line -> send(source, line));
         }));
@@ -360,25 +365,25 @@ public final class FabricCommandRegistration {
     private static void deliverTemporaryPassword(AuthSecuredFabricMod mod, CommandSourceStack source, String player,
                                                  TemporaryPasswordReset reset, Throwable error) {
         if (error != null) {
-            send(source, message(mod, "messages.admin-reset-failed",
+            send(source, message(mod, source, "messages.admin-reset-failed",
                     "&cTemporary password creation failed. Check the server log."));
             return;
         }
         if (reset == null) {
-            send(source, message(mod, "messages.admin-account-not-found", "&cAccount not found."));
+            send(source, message(mod, source, "messages.admin-account-not-found", "&cAccount not found."));
             return;
         }
         char[] password = reset.copyPassword();
         try {
             String passwordText = new String(password);
-            String prefix = message(mod, "messages.admin-temporary-password-prefix",
+            String prefix = message(mod, source, "messages.admin-temporary-password-prefix",
                     "&eTemporary password for &f{player}&e: ", Map.of("player", player));
             sendCopyable(source, prefix, passwordText);
-            send(source, message(mod, "messages.admin-temporary-password-expires",
+            send(source, message(mod, source, "messages.admin-temporary-password-expires",
                     "&7Expires at: {expires}. The player must use /changepassword <temporary> <new>.",
                     Map.of("expires", reset.getExpiresAt().toString())));
             if (source.isPlayer()) {
-                send(source, message(mod, "messages.admin-temporary-password-warning",
+                send(source, message(mod, source, "messages.admin-temporary-password-warning",
                         "&cThe password stays in your chat history. Clear it with F3 + D, especially when streaming or recording."));
             }
         } finally {
@@ -411,8 +416,14 @@ public final class FabricCommandRegistration {
         return source.getPlayer() == null ? null : source.getPlayer().getUUID();
     }
 
-    private static AdminOperations operations(AuthSecuredFabricMod mod) {
-        return new AdminOperations(mod.getContainer());
+    private static AdminOperations operations(AuthSecuredFabricMod mod, CommandSourceStack source) {
+        return new AdminOperations(mod.getContainer(), locale(source));
+    }
+
+    private static String locale(CommandSourceStack source) {
+        ServerPlayer player = source == null ? null : source.getPlayer();
+        return player != null && player.clientInformation() != null
+                ? player.clientInformation().language() : null;
     }
 
     private static UnifiedCommandExecutor executor(AuthSecuredFabricMod mod) {
@@ -449,7 +460,7 @@ public final class FabricCommandRegistration {
 
     private static boolean ready(AuthSecuredFabricMod mod, ServerPlayer player) {
         if (mod.isInitialized()) return true;
-        player.sendSystemMessage(Component.literal(mod.message("messages.initialization-failed",
+        player.sendSystemMessage(Component.literal(mod.message(player, "messages.initialization-failed",
                 "§cAuthSecured is not initialized.")));
         return false;
     }
@@ -462,13 +473,19 @@ public final class FabricCommandRegistration {
         source.sendSystemMessage(FabricClipboardText.create(prefix, password));
     }
 
-    private static String message(AuthSecuredFabricMod mod, String key, String fallback) {
-        return mod.getContainer().getConfigManager().getMessage(key, fallback);
+    private static String message(AuthSecuredFabricMod mod, CommandSourceStack source, String key, String fallback) {
+        String sourceLocale = locale(source);
+        return sourceLocale == null
+                ? mod.getContainer().getConfigManager().getMessage(key, fallback)
+                : mod.getContainer().getConfigManager().getMessageForLocale(sourceLocale, key, fallback);
     }
 
-    private static String message(AuthSecuredFabricMod mod, String key, String fallback,
+    private static String message(AuthSecuredFabricMod mod, CommandSourceStack source, String key, String fallback,
                                   Map<String, String> placeholders) {
-        return mod.getContainer().getConfigManager().getMessage(key, fallback, placeholders);
+        String sourceLocale = locale(source);
+        return sourceLocale == null
+                ? mod.getContainer().getConfigManager().getMessage(key, fallback, placeholders)
+                : mod.getContainer().getConfigManager().getMessageForLocale(sourceLocale, key, fallback, placeholders);
     }
 
 }

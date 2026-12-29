@@ -109,6 +109,16 @@ public final class FabricAuthPlatform implements AuthPlatform {
     }
 
     @Override
+    public String getPlayerLocale(UUID playerUuid) {
+        MinecraftServer currentServer = server;
+        if (currentServer == null) return null;
+        ServerPlayer player = currentServer.getPlayerList().getPlayer(playerUuid);
+        if (player == null) return null;
+        var info = player.clientInformation();
+        return info != null ? info.language() : null;
+    }
+
+    @Override
     public Object currentConnectionToken(UUID playerUuid) {
         // A reconnecting player gets a new ServerPlayer entity; its identity is a safe token.
         MinecraftServer currentServer = server;

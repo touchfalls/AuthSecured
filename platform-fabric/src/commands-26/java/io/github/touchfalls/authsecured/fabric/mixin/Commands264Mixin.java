@@ -29,7 +29,7 @@ public abstract class Commands264Mixin {
         ServerPlayer player = source.getPlayer();
         if (mod != null && player != null && mod.isCommandBlocked(player.getUUID(), command)) {
             callback.cancel();
-            player.sendSystemMessage(Component.literal(mod.message("messages.command-blocked",
+            player.sendSystemMessage(Component.literal(mod.message(player, "messages.command-blocked",
                     "§cYou must authenticate before using this command!")));
         }
     }

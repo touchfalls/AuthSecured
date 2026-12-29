@@ -96,7 +96,8 @@ public class PlayerAuthRestrictionListener implements Listener {
         if (!restrictionManager.isAuthenticated(event.getPlayer().getUniqueId())) {
             if (configManager.getBoolean("restrictions.block-chat", true)) {
                 event.setCancelled(true);
-                event.getPlayer().sendMessage(configManager.getMessage("messages.must-auth", "&cYou must authenticate first!"));
+                event.getPlayer().sendMessage(configManager.getMessageForLocale(
+                        event.getPlayer().getLocale(), "messages.must-auth", "&cYou must authenticate first!"));
             }
         }
     }

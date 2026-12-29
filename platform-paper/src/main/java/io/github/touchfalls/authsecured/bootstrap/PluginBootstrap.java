@@ -194,11 +194,15 @@ public class PluginBootstrap {
                     );
                     org.bukkit.entity.Player player = Bukkit.getPlayer(uuid);
                     if (player != null) {
-                        String reason = container.getConfigManager().getMessage(
-                                "messages.authentication-timeout-kick",
-                                "&cAuthentication time expired. Reconnect and try again."
-                        );
-                        scheduler.runOrSchedule(player, () -> player.kickPlayer(reason));
+                        scheduler.runOrSchedule(player, () -> {
+                            @SuppressWarnings("deprecation") // Player.locale() is Paper-only; getLocale() also works on Spigot.
+                            String reason = container.getConfigManager().getMessageForLocale(
+                                    player.getLocale(),
+                                    "messages.authentication-timeout-kick",
+                                    "&cAuthentication time expired. Reconnect and try again."
+                            );
+                            player.kickPlayer(reason);
+                        });
                     }
                 }
             }

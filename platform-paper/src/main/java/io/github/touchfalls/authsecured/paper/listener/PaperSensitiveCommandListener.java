@@ -61,7 +61,9 @@ public final class PaperSensitiveCommandListener implements Listener {
         event.setMessage("/" + parsed.label() + " [REDACTED]");
         event.setCancelled(true);
         if (!isAllowedBeforeLogin(event.getPlayer(), parsed.label())) {
-            event.getPlayer().sendMessage(configManager.getMessage("messages.command-blocked",
+            @SuppressWarnings("deprecation")
+            String locale = event.getPlayer().getLocale();
+            event.getPlayer().sendMessage(configManager.getMessageForLocale(locale, "messages.command-blocked",
                     "&cYou must authenticate before using this command!"));
             return;
         }
@@ -88,7 +90,7 @@ public final class PaperSensitiveCommandListener implements Listener {
         event.setMessage("/" + label + " [REDACTED]");
         event.setCancelled(true);
         if (configManager != null) {
-            player.sendMessage(configManager.getMessage("messages.command-alias-unavailable",
+            player.sendMessage(configManager.getMessageForLocale(player.getLocale(), "messages.command-alias-unavailable",
                     "&c/{alias} belongs to another plugin on this server. Use /{command} instead.",
                     Map.of("alias", label, "command", canonical)));
         }

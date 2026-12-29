@@ -29,7 +29,9 @@ public class LoginCommand implements CommandExecutor {
             return true;
         }
         if (args.length < 1) {
-            player.sendMessage(configManager.getMessage("messages.login-usage", "&cUsage: /login <password>"));
+            @SuppressWarnings("deprecation")
+            String locale = player.getLocale();
+            player.sendMessage(configManager.getMessageForLocale(locale, "messages.login-usage", "&cUsage: /login <password>"));
             return true;
         }
 

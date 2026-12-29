@@ -34,6 +34,11 @@ public interface AuthPlatform {
 
     boolean isPlayerOnline(UUID playerUuid);
 
+    /** Minecraft client locale of an online player (for example {@code "ru_ru"}), or null if unavailable. */
+    default String getPlayerLocale(UUID playerUuid) {
+        return null;
+    }
+
     /**
      * Opaque identity of the player's current connection, distinct even when a
      * player with the same UUID disconnects and reconnects while an earlier
