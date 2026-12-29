@@ -1,52 +1,141 @@
 # AuthSecured
 
-Modern, privacy-safe password and two-factor authentication for **Fabric
-(`1.21.1`, `1.21.11`, `26.1`–`26.4.1`)** and **Paper / Purpur / Folia / Spigot /
-Leaf (`1.21`–`26.4.1`)** dedicated servers — built from one shared core.
+AuthSecured adds password login and optional two-factor authentication to dedicated Minecraft servers. Install it as a **Paper plugin** or a **Fabric server mod**. Players can join with a vanilla client.
 
-## Why AuthSecured
+## Why AuthSecured?
 
-- **Argon2id password hashing** (Bouncy Castle) with automatic background
-  rehashing when you raise cost settings or migrate older BCrypt/Argon2i hashes.
-- **Built-in 2FA (TOTP)** via `/2fa` with encrypted secrets and one-time backup
-  codes.
-- **Easy migration from EasyAuth** via `/authadmin import easyauth <sqlite-file>`
-  (preserves Argon2id, Argon2i, and BCrypt passwords without overwriting
-  existing accounts).
-- **Fabric LuckPerms support** (`fabric-permissions-api`) with automatic
-  fallback to vanilla OP permission levels 0–4.
-- **Privacy-safe Discord & Telegram alerts** for failed logins and new-address
-  logins/restores, plus `/authadmin notifications test` and `/authadmin doctor`.
-- **Production storage & scaling:** SQLite (WAL) out of the box, PostgreSQL +
-  HikariCP and Redis rate limiting for multi-server Velocity/BungeeCord
-  networks, and full **Folia** region-thread support.
-- **IP-verified reconnect sessions** with optional `session.extend-while-online`
-  for seamless proxy server switching.
-- **Full pre-authentication restrictions**, configurable login timeout,
-  in-game audit log, click-to-copy temporary password reset, and automatic
-  password redaction from server logs.
-- **5 languages:** English, Russian, Spanish, Italian, and French.
+- **Server-side only** — no client modifications required.
+- **Built-in two-factor authentication** — compatible with authenticator apps.
+- **EasyAuth migration** — preserve existing accounts and supported passwords.
+- **Universal Fabric 26.x support** — one JAR for multiple Minecraft versions.
+- **Flexible storage** — SQLite, PostgreSQL and Redis integration.
+- **Free and open source** — MIT licensed.
 
-## Supported servers
+## Security
 
-- **Fabric:** one universal `authsecured-fabric-1.4.0+mc26.x.jar` covers the
-  entire `26.1`–`26.4.1` line, plus dedicated builds for `1.21.1` (LTS) and
-  `1.21.11` (install with the matching Fabric API). Intermediate `1.21` and
-  `1.21.2`–`1.21.10` Fabric builds remain available in release `1.3.2`.
-- **Paper, Purpur, Folia, Spigot, Leaf:** one plugin JAR (`authsecured-paper-1.4.0.jar`)
-  covers `1.21` through `26.4.1`.
+- Argon2id password hashing with automatic hash upgrades.
+- Two-factor authentication (TOTP) with encrypted secrets and one-time backup codes.
+- Brute-force protection with per-account and per-IP rate limiting.
+- Automatic temporary account locking after repeated failed attempts.
+- Configurable registration limits per IP address.
+- Common password and username-based password rejection.
+- Sensitive authentication command filtering in server logs.
+- Optional Discord and Telegram security notifications.
+- Security audit logging.
+
+## Player experience
+
+- Simple password registration and login.
+- Optional IP-bound reconnect sessions.
+- Player-controlled session revocation.
+- Configurable authentication timeout.
+- Automatic authentication for verified online-mode players.
+- Password changes and account recovery.
+- English, Russian, Spanish, Italian and French translations.
+
+## Pre-authentication restrictions
+
+Control what players can do before logging in.
+
+- Movement and flight
+- Chat and commands
+- Inventory access
+- Block breaking and placement
+- Item pickup and dropping
+- Combat and damage
+- Entity and block interactions
+- Hunger changes
+
+Restrictions are configurable through `config.yml`.
+
+## Administration
+
+- In-game server status and configuration diagnostics.
+- Authentication history and security audit logs.
+- Granular permissions for individual administrative operations.
+- LuckPerms integration on Fabric through `fabric-permissions-api`.
+- Expiring temporary passwords with forced password changes.
+- Account unlocking and management.
+- Runtime configuration reload.
+- Discord webhook and Telegram notification testing.
+
+## Moving from EasyAuth?
+
+Migrate existing accounts directly from an EasyAuth SQLite database without requiring players to reset supported passwords.
+
+Supported password formats:
+
+- Argon2id
+- Argon2i
+- BCrypt
+
+Legacy hashes automatically upgrade to Argon2id after a successful login. Existing AuthSecured accounts are never overwritten.
+
+Back up both databases, verify player UUIDs and place `easyauth.db` inside the server directory. Run the following command in the local server console.
+
+```text
+authadmin import easyauth easyauth.db
+```
+
+**Note:** TOTP secrets and passkeys are not transferred. Players must configure their authenticator again.
+
+## Compatibility
+
+| Platform | Minecraft versions |
+|---|---|
+| Paper | 1.21–26.4.1 |
+| Purpur | 1.21–26.4.1 |
+| Folia | 1.21–26.4.1 |
+| Spigot | 1.21–26.4.1 |
+| Leaf | 1.21–26.4.1 |
+| Fabric | 1.21.1, 1.21.11, 26.1–26.4.1 |
+
+### Fabric
+
+Starting with AuthSecured 1.4.0, a single universal Fabric JAR supports Minecraft 26.1 through 26.4.1.
+
+Fabric requires the matching Fabric API for your Minecraft version.
+
+### Java requirements
+
+- Minecraft 1.21.x — Java 21
+- Minecraft 26.x — Java 25 or newer
 
 ## Installation
 
-1. Place `authsecured-fabric-1.4.0+mc26.x.jar` (or `+mc1.21.1` / `+mc1.21.11`)
-   + Fabric API in `mods/`, or `authsecured-paper-1.4.0.jar` in `plugins/`. Do
-   not install both together.
-2. Java 21 is required for Minecraft `1.21.x`; Java 25+ for Minecraft `26.x`.
-3. Start once to generate `config/authsecured/` (Fabric) or
-   `plugins/AuthSecured/` (Paper). On single servers `ip-secret.key` is
-   generated automatically (back it up); on multi-server networks set the same
-   `AUTHSECURED_IP_SECRET` on every backend.
-4. Migrating from EasyAuth? Run `/authadmin import easyauth <path-to-easyauth.db>`
-   and verify your setup with `/authadmin doctor`.
+1. Download the appropriate AuthSecured JAR.
+2. Place the plugin in `plugins/` or the Fabric mod in `mods/`.
+3. Install Fabric API if using Fabric.
+4. Start your server.
+5. Review the generated configuration and back up `ip-secret.key`.
+6. Run `/authadmin doctor` to verify your installation.
 
-Author: touchfalls · License: MIT.
+Do not install both platform artifacts on the same server.
+
+## Commands
+
+| Command | Description |
+|---|---|
+| `/register` | Create an account |
+| `/login` | Authenticate |
+| `/logout` | End authentication |
+| `/changepassword` | Change your password |
+| `/authstatus` | Check authentication status |
+| `/sessions` | Manage saved sessions |
+| `/2fa` | Manage two-factor authentication |
+| `/authadmin status` | View server status |
+| `/authadmin doctor` | Run diagnostics |
+| `/authadmin audit` | View security events |
+| `/authadmin resetpassword` | Generate a temporary password |
+| `/authadmin unlock` | Unlock an account |
+| `/authadmin reload` | Reload configuration |
+
+## Open Source
+
+AuthSecured is free and open source. Contributions, suggestions and bug reports are welcome.
+
+[GitHub](https://github.com/touchfalls/AuthSecured) · [Report an issue](https://github.com/touchfalls/AuthSecured/issues)
+
+**Author:** touchfalls
+
+**License:** MIT
