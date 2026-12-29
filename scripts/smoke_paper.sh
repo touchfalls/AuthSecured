@@ -35,9 +35,23 @@ fi
 
 dir=$(mktemp -d)
 server_pid=""
+terminate_server() {
+    local pid="$1"
+    if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
+        return 0
+    fi
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 5); do
+        if ! kill -0 "$pid" 2>/dev/null; then
+            return 0
+        fi
+        sleep 1
+    done
+    kill -9 "$pid" 2>/dev/null || true
+}
 cleanup() {
-    if [ -n "$server_pid" ] && kill -0 "$server_pid" 2>/dev/null; then
-        kill "$server_pid" 2>/dev/null || true
+    if [ -n "$server_pid" ]; then
+        terminate_server "$server_pid"
         wait "$server_pid" 2>/dev/null || true
     fi
     rm -rf "$dir"
@@ -88,9 +102,7 @@ if [ "$started" = true ]; then
 fi
 exec 3>&-
 
-if kill -0 "$server_pid" 2>/dev/null; then
-    kill "$server_pid" 2>/dev/null || true
-fi
+terminate_server "$server_pid"
 wait "$server_pid" || true
 server_pid=""
 
