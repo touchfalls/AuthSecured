@@ -283,8 +283,14 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                     } else if ("enable".equals(first)) {
                         platform.sendMessage(playerUuid, localizationManager.getMessage("messages.two-factor-setup", "",
                                 Map.of("secret", outcome.secret())));
-                        platform.sendMessage(playerUuid, localizationManager.getMessage("messages.two-factor-setup-link", "",
-                                Map.of("uri", outcome.uri())));
+                        String linkTemplate = localizationManager.getMessage("messages.two-factor-setup-link", "");
+                        int uriIndex = linkTemplate.indexOf("{uri}");
+                        if (uriIndex >= 0 && uriIndex + 5 == linkTemplate.length()) {
+                            platform.sendCopyableMessage(playerUuid, linkTemplate.substring(0, uriIndex), outcome.uri());
+                        } else {
+                            platform.sendMessage(playerUuid, localizationManager.getMessage("messages.two-factor-setup-link", "",
+                                    Map.of("uri", outcome.uri())));
+                        }
                         platform.sendMessage(playerUuid, localizationManager.getMessage("messages.two-factor-setup-next"));
                     } else if ("confirm".equals(first)) {
                         platform.sendMessage(playerUuid, localizationManager.getMessage("messages.two-factor-enabled"));

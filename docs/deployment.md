@@ -11,9 +11,9 @@ Internet ──► Proxy (optional) ──► Paper/Purpur plugin or Fabric serv
 ## Platform installation
 
 - Paper-compatible server: copy `authsecured-paper-<version>.jar` to `plugins/`.
-- Fabric server: copy the exactly matching `authsecured-fabric-<version>+mc<minecraft_version>.jar`
-  and Fabric API to `mods/`. See [SUPPORTED_VERSIONS.md](../SUPPORTED_VERSIONS.md) for the
-  current `<version>` and the Fabric API release each Minecraft version needs.
+- Fabric server: copy `authsecured-fabric-<version>+mc26.x.jar` for any 26.x release
+  (or `+mc1.21.1` / `+mc1.21.11` for 1.21.x) and the matching Fabric API to `mods/`.
+  See [SUPPORTED_VERSIONS.md](../SUPPORTED_VERSIONS.md) for the full mapping.
 - Use Java 21 for Minecraft 1.21.x and Java 25 or newer for Minecraft 26.x.
 - Never load both AuthSecured artifacts in one server process.
 
@@ -47,3 +47,43 @@ set `session.extend-while-online: true`. A server switch is a new connection to
 another backend, which then accepts the shared session; with the extension
 enabled that session stays valid however long the player has been online, and
 `session.timeout-seconds` counts from when they leave the network.
+
+## Fabric Behind Velocity (`FabricProxy-Lite`)
+
+1. Install **FabricProxy-Lite** on each Fabric backend and configure Velocity
+   with `player-info-forwarding-mode = "modern"` using the same forwarding
+   secret file on Velocity and every backend.
+2. Keep `online-mode=false` in each backend's `server.properties` and firewall
+   the backend port so only the Velocity host can connect directly.
+3. Match `hackOnlineMode` in `FabricProxy-Lite` to your Velocity `online-mode`
+   setting:
+   - **Offline-mode proxy (cracked / password auth):** keep
+     `auth.online-mode.trust-proxy-uuid: false` in AuthSecured `config.yml`,
+     otherwise every forwarded player could bypass password authentication.
+   - **Online-mode proxy (Mojang-verified players only):** you may enable
+     `auth.online-mode.trust-proxy-uuid: true` only when Velocity runs in
+     `online-mode = true` and direct backend access is blocked.
+4. For multi-backend Fabric networks, share one PostgreSQL database, one
+   `AUTHSECURED_IP_SECRET` environment variable, optional Redis (`redis.required: true`),
+   and `session.extend-while-online: true`.
+5. Run `/authadmin doctor` once at least two players are connected: the
+   **Player IP addresses** check fails if IP forwarding is misconfigured and
+   every player still appears under the proxy's local address.
+
+## Migrating from EasyAuth
+
+1. Back up both your EasyAuth SQLite file and your AuthSecured database.
+2. Check that the destination server assigns the same UUIDs as EasyAuth. Keep
+   online mode and proxy forwarding consistent. AuthSecured uses the first valid
+   UUID from `forced_uuid`, the SQLite `uuid` column, then the JSON `uuid` field.
+   If none is valid, it derives an offline UUID from the case-sensitive username.
+   A matching name alone cannot authorize a different UUID. If UUIDs differ,
+   correct the forwarding or identity configuration before importing.
+3. Start AuthSecured and run `/authadmin import easyauth <path-to-easyauth.db>`
+   from the **server console** (the file must be inside the server directory).
+4. Existing AuthSecured accounts are skipped and never overwritten. Imported
+   Argon2id, Argon2i, and BCrypt hashes work immediately; legacy Argon2i and
+   BCrypt hashes are automatically upgraded to AuthSecured's Argon2id settings
+   on each player's first successful login.
+5. Verify a login with a migrated account before retiring EasyAuth. TOTP and
+   passkeys are not imported. Ask players to set up TOTP with `/2fa enable`.

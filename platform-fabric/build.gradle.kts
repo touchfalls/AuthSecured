@@ -12,23 +12,15 @@ apply(plugin = if (minecraftVersion.startsWith("26.")) {
     "net.fabricmc.fabric-loom-remap"
 })
 val fabricApiVersions = mapOf(
-    "1.21" to "0.102.0+1.21",
     "1.21.1" to "0.116.15+1.21.1",
-    "1.21.2" to "0.106.1+1.21.2",
-    "1.21.3" to "0.114.1+1.21.3",
-    "1.21.4" to "0.119.4+1.21.4",
-    "1.21.5" to "0.128.2+1.21.5",
-    "1.21.6" to "0.128.2+1.21.6",
-    "1.21.7" to "0.129.0+1.21.7",
-    "1.21.8" to "0.136.1+1.21.8",
-    "1.21.9" to "0.134.1+1.21.9",
-    "1.21.10" to "0.138.4+1.21.10",
     "1.21.11" to "0.141.6+1.21.11",
     "26.1" to "0.145.1+26.1",
     "26.1.1" to "0.145.4+26.1.1",
     "26.1.2" to "0.155.2+26.1.2",
     "26.2" to "0.157.0+26.2",
-    "26.3" to "0.164.0+26.3"
+    "26.3" to "0.164.0+26.3",
+    "26.4" to "0.169.4+26.4",
+    "26.4.1" to "0.170.1+26.4.1"
 )
 val fabricApiVersion = fabricApiVersions[minecraftVersion]
     ?: error("Unsupported minecraft_version '$minecraftVersion'. See SUPPORTED_VERSIONS.md.")
@@ -72,21 +64,13 @@ java {
 }
 
 sourceSets.main {
-    java.srcDir(if (minecraftVersion == "1.21" || minecraftVersion == "1.21.1") {
-        "src/legacy/java"
-    } else {
-        "src/modern/java"
-    })
-    java.srcDir(if (minecraftVersion in setOf("1.21", "1.21.1", "1.21.2", "1.21.3", "1.21.4")) {
-        "src/click-legacy/java"
-    } else {
-        "src/click-modern/java"
-    })
-    java.srcDir(if (minecraftVersion.startsWith("1.21") && minecraftVersion != "1.21.11") {
-        "src/permission-legacy/java"
-    } else {
-        "src/permission-modern/java"
-    })
+    val legacy = minecraftVersion == "1.21.1"
+    java.srcDir(if (legacy) "src/legacy/java" else "src/modern/java")
+    java.srcDir(if (legacy) "src/click-legacy/java" else "src/click-modern/java")
+    java.srcDir(if (legacy) "src/permission-legacy/java" else "src/permission-modern/java")
+    if (minecraftVersion.startsWith("26.")) {
+        java.srcDir("src/commands-26/java")
+    }
 }
 
 tasks.withType<JavaCompile>().configureEach {
@@ -94,13 +78,18 @@ tasks.withType<JavaCompile>().configureEach {
 }
 
 tasks.processResources {
+    val is26 = minecraftVersion.startsWith("26.")
+    val minecraftDependency = if (is26) ">=26.1 <27.0" else "=$minecraftVersion"
+    val commandsMixins = if (is26) "\"CommandsLegacyMixin\", \"Commands264Mixin\"" else "\"CommandsLegacyMixin\""
     inputs.property("version", project.version)
-    inputs.property("minecraft_version", minecraftVersion)
+    inputs.property("minecraft_dependency", minecraftDependency)
+    inputs.property("commands_mixins", commandsMixins)
     inputs.property("java_version", javaRelease)
     filesMatching(listOf("fabric.mod.json", "authsecured.mixins.json")) {
         expand(
             "version" to project.version,
-            "minecraft_version" to minecraftVersion,
+            "minecraft_dependency" to minecraftDependency,
+            "commands_mixins" to commandsMixins,
             "java_version" to javaRelease,
             "java_compatibility" to "JAVA_$javaRelease"
         )
@@ -111,7 +100,11 @@ tasks.named<ShadowJar>("shadowJar") {
     configurations = listOf(shade)
     duplicatesStrategy = DuplicatesStrategy.INCLUDE
     archiveBaseName.set("authsecured-fabric")
-    archiveVersion.set("${project.version}+mc$minecraftVersion")
+    archiveVersion.set(if (minecraftVersion.startsWith("26.")) {
+        "${project.version}+mc26.x"
+    } else {
+        "${project.version}+mc$minecraftVersion"
+    })
     archiveClassifier.set(if (minecraftVersion.startsWith("26.")) "" else "dev-shadow")
     mergeServiceFiles()
     minimize {

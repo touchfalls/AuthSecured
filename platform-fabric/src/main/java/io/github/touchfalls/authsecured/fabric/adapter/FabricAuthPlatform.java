@@ -1,5 +1,6 @@
 package io.github.touchfalls.authsecured.fabric.adapter;
 
+import io.github.touchfalls.authsecured.fabric.command.FabricClipboardText;
 import io.github.touchfalls.authsecured.ports.AuthPlatform;
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import io.github.touchfalls.authsecured.ports.PlayerRestrictionAdapter;
@@ -42,6 +43,10 @@ public final class FabricAuthPlatform implements AuthPlatform {
         this.server = server;
     }
 
+    public MinecraftServer getServer() {
+        return server;
+    }
+
     @Override
     public File getDataFolder() {
         return dataFolder;
@@ -66,6 +71,18 @@ public final class FabricAuthPlatform implements AuthPlatform {
         ServerPlayer player = currentServer.getPlayerList().getPlayer(playerUuid);
         if (player != null) {
             player.sendSystemMessage(Component.literal(message));
+        }
+    }
+
+    @Override
+    public void sendCopyableMessage(UUID playerUuid, String prefix, String copyText) {
+        MinecraftServer currentServer = server;
+        if (currentServer == null || copyText == null || copyText.isBlank()) {
+            return;
+        }
+        ServerPlayer player = currentServer.getPlayerList().getPlayer(playerUuid);
+        if (player != null) {
+            player.sendSystemMessage(FabricClipboardText.create(prefix == null ? "" : prefix, copyText));
         }
     }
 

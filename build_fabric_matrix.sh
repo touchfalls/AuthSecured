@@ -12,9 +12,8 @@ if [ -z "$PROJECT_VERSION" ]; then
 fi
 
 versions=(
-    "1.21" "1.21.1" "1.21.2" "1.21.3" "1.21.4" "1.21.5"
-    "1.21.6" "1.21.7" "1.21.8" "1.21.9" "1.21.10" "1.21.11"
-    "26.1" "26.1.1" "26.1.2" "26.2" "26.3"
+    "1.21.1" "1.21.11"
+    "26.1" "26.1.1" "26.1.2" "26.2" "26.3" "26.4" "26.4.1"
 )
 
 mkdir -p "$OUTPUT_DIR"
@@ -46,8 +45,13 @@ for minecraft_version in "${versions[@]}"; do
         echo "Fabric build failed after 3 attempts: $minecraft_version" >&2
         exit 1
     fi
-    cp "$PROJECT_DIR/platform-fabric/build/libs/authsecured-fabric-$PROJECT_VERSION+mc$minecraft_version.jar" \
-        "$OUTPUT_DIR/"
+    if [ "$minecraft_version" = "26.1" ]; then
+        cp "$PROJECT_DIR/platform-fabric/build/libs/authsecured-fabric-$PROJECT_VERSION+mc26.x.jar" \
+            "$OUTPUT_DIR/"
+    elif [[ "$minecraft_version" == 1.21.* ]]; then
+        cp "$PROJECT_DIR/platform-fabric/build/libs/authsecured-fabric-$PROJECT_VERSION+mc$minecraft_version.jar" \
+            "$OUTPUT_DIR/"
+    fi
 done
 
 if [ "$matrix_started" = false ]; then
@@ -56,4 +60,10 @@ if [ "$matrix_started" = false ]; then
 fi
 
 echo "Fabric matrix build completed:"
-ls -lh "$OUTPUT_DIR"/authsecured-fabric-*.jar
+shopt -s nullglob
+built=("$OUTPUT_DIR"/authsecured-fabric-*.jar)
+if [ "${#built[@]}" -gt 0 ]; then
+    ls -lh "${built[@]}"
+else
+    echo "(No JAR copied in this partial run; authsecured-fabric-$PROJECT_VERSION+mc26.x.jar is copied on 26.1.)"
+fi

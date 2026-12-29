@@ -50,6 +50,7 @@ public final class DependencyContainer implements AutoCloseable {
     private ExecutorService redisExecutor;
     private ConfigManager configManager;
     private DatabaseManager databaseManager;
+    private AccountRepository accountRepository;
     private IpHashService ipHashService;
     private PasswordService passwordService;
     private SessionService sessionService;
@@ -101,7 +102,7 @@ public final class DependencyContainer implements AutoCloseable {
                 password, sqliteFile, poolSize, sslMode);
 
         boolean postgres = databaseManager.isPostgres();
-        AccountRepository accountRepository = postgres
+        this.accountRepository = postgres
                 ? new PostgresAccountRepository(databaseManager.getDataSource(), databaseManager.getDbExecutor())
                 : new SqliteAccountRepository(databaseManager.getDataSource(), databaseManager.getDbExecutor());
         SessionRepository sessionRepository = new DatabaseSessionRepository(
@@ -346,6 +347,10 @@ public final class DependencyContainer implements AutoCloseable {
 
     public DatabaseManager getDatabaseManager() {
         return databaseManager;
+    }
+
+    public AccountRepository getAccountRepository() {
+        return accountRepository;
     }
 
     public String getRateLimitBackend() {

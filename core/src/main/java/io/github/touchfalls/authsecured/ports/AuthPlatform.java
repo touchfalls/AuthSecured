@@ -11,6 +11,11 @@ public interface AuthPlatform {
     PlatformLogger getLogger();
     PlayerRestrictionAdapter getRestrictionAdapter();
     void sendMessage(UUID playerUuid, String message);
+
+    /** Sends a message whose {@code copyText} suffix can be clicked to copy to the clipboard. */
+    default void sendCopyableMessage(UUID playerUuid, String prefix, String copyText) {
+        sendMessage(playerUuid, (prefix == null ? "" : prefix) + (copyText == null ? "" : copyText));
+    }
     void runTaskOnMainThread(Runnable task);
 
     /**

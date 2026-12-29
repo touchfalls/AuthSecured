@@ -71,6 +71,49 @@ class LoginAuditIntegrationTest {
     }
 
     @Test
+    void importedEasyAuthAccountCanLogInImmediately() throws Exception {
+        try (var container = start()) {
+            Path easyAuthDb = directory.resolve("easyauth.db");
+            String hash = new io.github.touchfalls.authsecured.infrastructure.security.Argon2PasswordHasher(
+                    8192, 1, 1, 32, 16).hash("SafeExample42".toCharArray());
+            UUID uuid = UUID.randomUUID();
+            UUID original = UUID.randomUUID();
+            try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite:" + easyAuthDb);
+                 var statement = connection.createStatement()) {
+                statement.execute("CREATE TABLE easyauth (username TEXT UNIQUE NOT NULL, uuid TEXT NULL, data TEXT NOT NULL)");
+                statement.execute("INSERT INTO easyauth (username, uuid, data) VALUES ('Migrated', '" + original
+                        + "', '{\"forced_uuid\":\"" + uuid + "\",\"password\":\"" + hash + "\"}')");
+            }
+            var operations = new AdminOperations(container);
+            // In-game players and RCON cannot import files from disk.
+            var blocked = operations.importEasyAuth(easyAuthDb.toString(), false).join();
+            assertTrue(blocked.getFirst().contains("server console"), blocked.toString());
+
+            // Files outside the server directory (and data folder) are rejected before opening SQLite.
+            Path outside = Files.createTempFile("authsecured-outside-", ".db");
+            try {
+                var rejected = operations.importEasyAuth(outside.toString(), true).join();
+                assertTrue(rejected.getFirst().contains("failed"), rejected.toString());
+            } finally {
+                Files.deleteIfExists(outside);
+            }
+
+            var lines = operations.importEasyAuth(easyAuthDb.toString(), true).join();
+            assertEquals(5, lines.size(), lines.toString());
+            assertTrue(lines.getFirst().contains("1 imported"), lines.toString());
+            assertTrue(lines.stream().anyMatch(line -> line.contains("2FA") && line.contains("UUID")), lines.toString());
+            assertTrue(lines.stream().anyMatch(line -> line.contains("/authadmin doctor")), lines.toString());
+            assertFalse(lines.stream().anyMatch(line -> line.contains("/2fa ")));
+            assertEquals(INVALID_PASSWORD, container.getAuthService()
+                    .login(original, "Migrated", "SafeExample42".toCharArray(), new byte[]{2}).join());
+            assertEquals(ALREADY_REGISTERED, container.getAuthService()
+                    .register(original, "Migrated", "SafeExample42".toCharArray(), new byte[]{2}).join());
+            assertEquals(SUCCESS, container.getAuthService()
+                    .login(uuid, "Migrated", "SafeExample42".toCharArray(), new byte[]{1}).join());
+        }
+    }
+
+    @Test
     void lostAuditRowIsReportedByDoctorAndDoesNotUndoRegistration() throws Exception {
         try (var container = start()) {
             try (var connection = container.getDatabaseManager().getDataSource().getConnection();

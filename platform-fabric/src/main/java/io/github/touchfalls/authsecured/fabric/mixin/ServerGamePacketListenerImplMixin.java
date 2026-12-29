@@ -175,6 +175,13 @@ public abstract class ServerGamePacketListenerImplMixin {
         }
     }
 
+    @Inject(method = "handleCustomCommandSuggestions", at = @At("HEAD"), cancellable = true)
+    private void authsecured$blockCommandSuggestions(CallbackInfo callback) {
+        if (restricted("restrictions.block-commands", true)) {
+            callback.cancel();
+        }
+    }
+
     // require stays at the default (1): if a future version renames these handlers the
     // mod must fail to load instead of silently letting pre-login commands through.
     @Inject(method = "handleChatCommand", at = @At("HEAD"), cancellable = true)

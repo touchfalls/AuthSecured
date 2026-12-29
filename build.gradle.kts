@@ -1,12 +1,12 @@
 plugins {
     java
     id("com.gradleup.shadow") version "9.6.1" apply false
-    id("net.fabricmc.fabric-loom") version "1.17.19" apply false
+    id("net.fabricmc.fabric-loom") version "1.20.2" apply false
 }
 
 allprojects {
     group = "io.github.touchfalls.authsecured"
-    version = "1.3.2"
+    version = "1.4.0"
 
     repositories {
         mavenCentral()

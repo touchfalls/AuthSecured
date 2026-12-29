@@ -3,9 +3,11 @@ package io.github.touchfalls.authsecured.bootstrap;
 import io.github.touchfalls.authsecured.domain.auth.TemporaryPasswordReset;
 import io.github.touchfalls.authsecured.domain.security.AuditEntry;
 import io.github.touchfalls.authsecured.domain.security.SecurityEventType;
+import io.github.touchfalls.authsecured.infrastructure.database.EasyAuthImporter;
 import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier;
 import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Channel;
 import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Status;
+import io.github.touchfalls.authsecured.util.FailureDiagnostics;
 import io.github.touchfalls.authsecured.util.UsernameNormalizer;
 
 import java.time.ZoneId;
@@ -37,19 +39,22 @@ public final class AdminOperations {
 
     public void setSessionTimeoutSeconds(long seconds, UUID actor) {
         container.getSessionService().setTimeoutSeconds(seconds);
-        auditAdmin(actor, "settimeout", Long.toString(seconds));
+        auditAdmin(actor, "settimeout", seconds);
     }
 
     public boolean reload(UUID actor) {
         boolean reloaded = container.reloadConfig();
-        auditAdmin(actor, "reload", Boolean.toString(reloaded));
+        auditAdmin(actor, "reload", reloaded);
         return reloaded;
     }
 
-    private void auditAdmin(UUID actor, String operation, String result) {
+    private void auditAdmin(UUID actor, String operation, Object result) {
+        String value = result instanceof Number || result instanceof Boolean
+                ? result.toString() : org.json.JSONObject.quote(String.valueOf(result));
         container.getSecurityService().logSecurityEvent(null, SecurityEventType.ADMIN_ACTION, null,
-                "{\"actor\":\"" + (actor == null ? "console" : actor)
-                        + "\",\"operation\":\"" + operation + "\",\"result\":" + result + "}");
+                "{\"actor\":" + org.json.JSONObject.quote(actor == null ? "console" : actor.toString())
+                        + ",\"operation\":" + org.json.JSONObject.quote(operation)
+                        + ",\"result\":" + value + "}");
     }
 
     public CompletableFuture<List<String>> status() {
@@ -178,6 +183,63 @@ public final class AdminOperations {
         return container.getSecurityNotifier().test(channels).thenApply(results -> results.stream()
                 .map(result -> notificationMessage(result.channel(), result.status(), result.httpStatus()))
                 .toList());
+    }
+
+    public CompletableFuture<List<String>> importEasyAuth(String rawPath, boolean localConsole) {
+        if (!localConsole) {
+            return CompletableFuture.completedFuture(List.of(message("messages.admin-import-player-blocked",
+                    "&cRun this command from the server console. In-game players cannot import files from disk.")));
+        }
+        if (rawPath == null || rawPath.isBlank()) {
+            return CompletableFuture.completedFuture(List.of(message("messages.admin-import-usage",
+                    "&e/authadmin import easyauth <sqlite-file>")));
+        }
+        java.nio.file.Path source;
+        try {
+            source = resolveImportPath(rawPath.strip());
+        } catch (java.io.IOException | IllegalArgumentException invalid) {
+            container.getPlatform().getLogger().warning("EasyAuth import failed ("
+                    + FailureDiagnostics.causeTypes(invalid) + "). File details are hidden.");
+            return CompletableFuture.completedFuture(List.of(message("messages.admin-import-failed",
+                    "&cEasyAuth import failed. Check the file path and server log.")));
+        }
+        return EasyAuthImporter.importFromSqlite(source, container.getAccountRepository())
+                .thenApply(result -> {
+                    auditAdmin(null, "import_easyauth", result.imported());
+                    return List.of(
+                            message("messages.admin-import-complete",
+                                    "&aEasyAuth import finished: &f{imported} imported&a, &e{existing} already existed&a, &7{invalid} skipped.",
+                                    Map.of("imported", Integer.toString(result.imported()),
+                                            "existing", Integer.toString(result.skippedExisting()),
+                                            "invalid", Integer.toString(result.skippedInvalid()))),
+                            message("messages.admin-import-next-counts",
+                                    "&7- Check the counts above: skipped rows have no password (unregistered/online placeholders) or an unsupported hash format."),
+                            message("messages.admin-import-next-identity",
+                                    "&7- EasyAuth does not transfer TOTP or passkeys. Ask players to set up 2FA again and verify that their UUIDs match before removing EasyAuth."),
+                            message("messages.admin-import-next-cleanup",
+                                    "&7- Remove the old EasyAuth mod/plugin and archive or delete easyauth.db so only one auth system and hash copy remains on the server."),
+                            message("messages.admin-import-next-doctor",
+                                    "&7- Run /authadmin doctor to verify your configuration (especially behind Velocity)."));
+                })
+                .exceptionally(error -> {
+                    container.getPlatform().getLogger().warning("EasyAuth import failed ("
+                            + FailureDiagnostics.causeTypes(error) + "). File details are hidden.");
+                    return List.of(message("messages.admin-import-failed",
+                            "&cEasyAuth import failed. Check the file path and server log."));
+                });
+    }
+
+    /** Resolves symlinks and rejects files outside the server working directory (or data folder). */
+    private java.nio.file.Path resolveImportPath(String pathText) throws java.io.IOException {
+        java.nio.file.Path serverRoot = java.nio.file.Path.of("").toRealPath();
+        java.io.File folder = container.getPlatform().getDataFolder();
+        java.nio.file.Path dataRoot = folder != null && java.nio.file.Files.exists(folder.toPath())
+                ? folder.toPath().toRealPath() : null;
+        java.nio.file.Path real = serverRoot.resolve(pathText).toRealPath();
+        if (real.startsWith(serverRoot) || (dataRoot != null && real.startsWith(dataRoot))) {
+            return real;
+        }
+        throw new IllegalArgumentException("Import path must stay inside the server directory");
     }
 
     private String notificationMessage(Channel channel, Status status, int httpStatus) {

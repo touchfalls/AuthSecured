@@ -29,10 +29,12 @@ class FabricMetadataTest {
             assertNotNull(mixin);
             mixins = new String(mixin.readAllBytes(), StandardCharsets.UTF_8);
         }
-        assertTrue(metadata.contains("\"minecraft\": \"=" + minecraft + "\""));
+        String expectedMinecraft = minecraft.startsWith("26.") ? ">=26.1 <27.0" : "=" + minecraft;
+        assertTrue(metadata.contains("\"minecraft\": \"" + expectedMinecraft + "\""));
         assertTrue(metadata.contains("\"java\": \">=" + javaRelease + "\""));
         assertTrue(metadata.contains("io.github.touchfalls.authsecured.fabric.AuthSecuredFabricMod"));
         assertTrue(mixins.contains("\"compatibilityLevel\": \"JAVA_" + javaRelease + "\""));
+        assertTrue(mixins.contains("\"plugin\": \"io.github.touchfalls.authsecured.fabric.mixin.AuthSecuredMixinPlugin\""));
         assertTrue(mixins.contains("io.github.touchfalls.authsecured.fabric.mixin"));
 
         String classPath = AuthSecuredFabricMod.class.getName().replace('.', '/') + ".class";

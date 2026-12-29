@@ -14,14 +14,11 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Prevents authentication secrets from reaching Minecraft command diagnostics,
- * profiler labels, and debug exception logs. Parsing has already completed at
- * this point, so command execution continues with the original parsed values.
- * Every command path (unsigned, signed, and any future packet) also ends here,
- * so the pre-login command allow-list is enforced a second time.
+ * {@code Commands.performCommand} hook for Minecraft 1.21.x and 26.1–26.3, where the method is
+ * non-static and takes {@code (ParseResults, String)}.
  */
 @Mixin(Commands.class)
-public abstract class CommandsMixin {
+public abstract class CommandsLegacyMixin {
 
     @Inject(method = "performCommand", at = @At("HEAD"), cancellable = true)
     private void authsecured$blockUnauthenticatedCommand(ParseResults<CommandSourceStack> parseResults,

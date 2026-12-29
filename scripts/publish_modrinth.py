@@ -30,11 +30,19 @@ FABRIC_API_PROJECT = "P7dR8mSH"
 USER_AGENT = "touchfalls/AuthSecured release script (github.com/touchfalls/AuthSecured)"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
-FABRIC_TARGETS = [
+PAPER_GAME_VERSIONS = [
     "1.21", "1.21.1", "1.21.2", "1.21.3", "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8",
-    "1.21.9", "1.21.10", "1.21.11", "26.1", "26.1.1", "26.1.2", "26.2", "26.3",
+    "1.21.9", "1.21.10", "1.21.11", "26.1", "26.1.1", "26.1.2", "26.2", "26.3", "26.4", "26.4.1",
 ]
-PAPER_LOADERS = ["paper", "purpur"]
+PAPER_LOADERS = ["paper", "purpur", "folia"]
+
+
+def fabric_targets() -> list[str]:
+    text = (ROOT / "build_fabric_matrix.sh").read_text()
+    block = re.search(r"versions=\((.*?)\)", text, re.DOTALL)
+    if not block:
+        sys.exit("Cannot read Fabric versions from build_fabric_matrix.sh")
+    return re.findall(r'"([^"]+)"', block.group(1))
 
 
 def project_version() -> str:
@@ -89,22 +97,35 @@ def multipart(data: dict, file_path: pathlib.Path):
 
 def plan(version: str, changelog: str):
     libs = ROOT / "build" / "libs"
+    targets = fabric_targets()
+    exact_targets = [mc for mc in targets if not mc.startswith("26.")]
+    mc26_versions = [mc for mc in targets if mc.startswith("26.")]
     uploads = [{
         "file": libs / f"authsecured-paper-{version}.jar",
         "data": {
             "version_number": version,
             "loaders": PAPER_LOADERS,
-            "game_versions": FABRIC_TARGETS,
+            "game_versions": PAPER_GAME_VERSIONS,
             "dependencies": [],
         },
     }]
-    for minecraft in FABRIC_TARGETS:
+    for minecraft in exact_targets:
         uploads.append({
             "file": libs / f"authsecured-fabric-{version}+mc{minecraft}.jar",
             "data": {
                 "version_number": f"{version}+mc{minecraft}",
                 "loaders": ["fabric"],
                 "game_versions": [minecraft],
+                "dependencies": [{"project_id": FABRIC_API_PROJECT, "dependency_type": "required"}],
+            },
+        })
+    if mc26_versions:
+        uploads.append({
+            "file": libs / f"authsecured-fabric-{version}+mc26.x.jar",
+            "data": {
+                "version_number": f"{version}+mc26.x",
+                "loaders": ["fabric"],
+                "game_versions": mc26_versions,
                 "dependencies": [{"project_id": FABRIC_API_PROJECT, "dependency_type": "required"}],
             },
         })

@@ -4,6 +4,9 @@ import io.github.touchfalls.authsecured.paper.scheduler.PaperScheduler;
 import io.github.touchfalls.authsecured.ports.AuthPlatform;
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import io.github.touchfalls.authsecured.ports.PlayerRestrictionAdapter;
+import net.md_5.bungee.api.ChatColor;
+import net.md_5.bungee.api.chat.ClickEvent;
+import net.md_5.bungee.api.chat.TextComponent;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
@@ -56,6 +59,21 @@ public class PaperAuthPlatform implements AuthPlatform {
         Player player = Bukkit.getPlayer(playerUuid);
         if (player != null && player.isOnline()) {
             player.sendMessage(message);
+        }
+    }
+
+    @Override
+    public void sendCopyableMessage(UUID playerUuid, String prefix, String copyText) {
+        if (copyText == null || copyText.isBlank()) return;
+        Player player = Bukkit.getPlayer(playerUuid);
+        if (player != null && player.isOnline()) {
+            TextComponent line = new TextComponent(TextComponent.fromLegacyText(prefix == null ? "" : prefix));
+            TextComponent copyable = new TextComponent(copyText);
+            copyable.setColor(ChatColor.AQUA);
+            copyable.setUnderlined(true);
+            copyable.setClickEvent(new ClickEvent(ClickEvent.Action.COPY_TO_CLIPBOARD, copyText));
+            line.addExtra(copyable);
+            player.spigot().sendMessage(line);
         }
     }
 

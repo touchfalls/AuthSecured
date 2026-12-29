@@ -33,7 +33,7 @@ commands:
     usage: /sessions [revoke]
   authadmin:
     description: Admin authentication operations.
-    usage: /authadmin <status|doctor|notifications|reload|session|audit|unlock|unregister|resetpassword>
+    usage: /authadmin <status|doctor|notifications|reload|session|audit|unlock|unregister|resetpassword|import>
 
 permissions:
   authsecured.admin:
@@ -49,6 +49,7 @@ permissions:
       authsecured.admin.unlock: true
       authsecured.admin.unregister: true
       authsecured.admin.resetpassword: true
+      authsecured.admin.import: true
   authsecured.admin.status:
     description: View runtime status.
     default: op
@@ -75,4 +76,7 @@ permissions:
     default: op
   authsecured.admin.resetpassword:
     description: Generate temporary account passwords.
+    default: op
+  authsecured.admin.import:
+    description: Import accounts from another authentication database.
     default: op

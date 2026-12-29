@@ -53,4 +53,59 @@ class AuthAdminCommandTest {
         assertEquals(List.of("discord", "telegram"), command.onTabComplete(sender, null, "authadmin",
                 new String[]{"notifications", "test", ""}));
     }
+
+    @Test
+    void importRequiresItsOwnPermissionAndJoinsPathArguments() {
+        DependencyContainer container = mock(DependencyContainer.class);
+        ConfigManager config = mock(ConfigManager.class);
+        var platform = mock(io.github.touchfalls.authsecured.ports.AuthPlatform.class);
+        var logger = mock(io.github.touchfalls.authsecured.ports.PlatformLogger.class);
+        var restrictions = mock(io.github.touchfalls.authsecured.ports.PlayerRestrictionAdapter.class);
+        when(container.getConfigManager()).thenReturn(config);
+        when(container.getPlatform()).thenReturn(platform);
+        when(platform.getLogger()).thenReturn(logger);
+        when(platform.getRestrictionAdapter()).thenReturn(restrictions);
+        when(config.getMessage(eq("messages.no-permission"), anyString())).thenReturn("permission denied");
+        when(config.getMessage(eq("messages.admin-import-failed"), anyString())).thenReturn("import failed");
+        when(config.getMessage(eq("messages.admin-import-player-blocked"), anyString())).thenReturn("console only");
+
+        org.bukkit.command.ConsoleCommandSender sender = mock(org.bukkit.command.ConsoleCommandSender.class);
+        when(sender.hasPermission("authsecured.admin.status")).thenReturn(true);
+        PaperScheduler scheduler = mock(PaperScheduler.class);
+        doAnswer(call -> {
+            call.<Runnable>getArgument(1).run();
+            return null;
+        }).when(scheduler).schedule(any(CommandSender.class), any());
+        AuthAdminCommand command = new AuthAdminCommand(container, null, scheduler);
+
+        command.onCommand(sender, null, "authadmin", new String[]{"import", "easyauth", "missing dir", "easyauth.db"});
+        verify(sender).sendMessage("permission denied");
+        assertEquals(List.of(), command.onTabComplete(sender, null, "authadmin", new String[]{"import", ""}));
+
+        when(sender.hasPermission("authsecured.admin.import")).thenReturn(true);
+        assertEquals(List.of("easyauth"), command.onTabComplete(sender, null, "authadmin", new String[]{"import", ""}));
+        command.onCommand(sender, null, "authadmin", new String[]{"import", "easyauth", "missing dir", "easyauth.db"});
+        verify(sender).sendMessage("import failed");
+        verify(logger).warning(contains("NoSuchFileException"));
+
+        // Unauthenticated player with OP/admin permission is denied before reaching any subcommand.
+        java.util.UUID playerUuid = java.util.UUID.randomUUID();
+        org.bukkit.entity.Player player = mock(org.bukkit.entity.Player.class);
+        when(player.hasPermission("authsecured.admin")).thenReturn(true);
+        when(player.hasPermission("authsecured.admin.import")).thenReturn(true);
+        when(player.getUniqueId()).thenReturn(playerUuid);
+        assertEquals(List.of(), command.onTabComplete(player, null, "authadmin", new String[]{""}));
+        command.onCommand(player, null, "authadmin", new String[]{"resetpassword", "Victim"});
+        verify(player).sendMessage("permission denied");
+
+        // Once authenticated, the player still cannot run console-only disk import, and neither can RCON.
+        when(restrictions.isAuthenticated(playerUuid)).thenReturn(true);
+        command.onCommand(player, null, "authadmin", new String[]{"import", "easyauth", "easyauth.db"});
+        verify(player).sendMessage("console only");
+
+        org.bukkit.command.RemoteConsoleCommandSender rcon = mock(org.bukkit.command.RemoteConsoleCommandSender.class);
+        when(rcon.hasPermission("authsecured.admin.import")).thenReturn(true);
+        command.onCommand(rcon, null, "authadmin", new String[]{"import", "easyauth", "easyauth.db"});
+        verify(rcon).sendMessage("console only");
+    }
 }

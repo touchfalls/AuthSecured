@@ -334,4 +334,20 @@ class UnifiedCommandServiceTest {
         verify(restrictionAdapter, never()).setPlayerUnauthenticated(any(), any());
         verify(platform, never()).sendMessage(any(), any());
     }
+
+    @Test
+    @DisplayName("2FA enable sends the setup URI as a click-to-copy message")
+    void twoFactorEnableSendsCopyableSetupLink() {
+        UUID playerUuid = UUID.randomUUID();
+        when(restrictionAdapter.isAuthenticated(playerUuid)).thenReturn(true);
+        TwoFactorService twoFactor = mock(TwoFactorService.class);
+        when(authService.getTwoFactorService()).thenReturn(twoFactor);
+        String uri = "otpauth://totp/AuthSecured:Steve?secret=JBSWY3DPEHPK3PXP";
+        when(twoFactor.beginSetup(playerUuid)).thenReturn(CompletableFuture.completedFuture(
+                new TwoFactorService.Outcome(TwoFactorService.Status.OK, false, uri, "JBSWY3DPEHPK3PXP", List.of())));
+
+        commandExecutor.executeTwoFactor(playerUuid, "Steve", new String[]{"enable"}, "127.0.0.1").join();
+
+        verify(platform).sendCopyableMessage(eq(playerUuid), contains("phone:"), eq(uri));
+    }
 }

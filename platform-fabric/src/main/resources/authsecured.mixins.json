@@ -2,9 +2,11 @@
   "required": true,
   "minVersion": "0.8",
   "package": "io.github.touchfalls.authsecured.fabric.mixin",
+  "plugin": "io.github.touchfalls.authsecured.fabric.mixin.AuthSecuredMixinPlugin",
   "compatibilityLevel": "${java_compatibility}",
   "mixins": [
-    "CommandsMixin",
+    ${commands_mixins},
+    "CommandSourceStackAccessor",
     "FoodDataMixin",
     "ItemEntityMixin",
     "ServerGamePacketListenerImplMixin",
