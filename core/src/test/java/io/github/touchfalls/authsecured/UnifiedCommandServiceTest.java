@@ -352,6 +352,43 @@ class UnifiedCommandServiceTest {
     }
 
     @Test
+    @DisplayName("2FA status shows remaining backup codes and warns when two or fewer remain")
+    void twoFactorStatusShowsBackupCountAndLowWarning() {
+        UUID playerUuid = UUID.randomUUID();
+        when(restrictionAdapter.isAuthenticated(playerUuid)).thenReturn(true);
+        TwoFactorService twoFactor = mock(TwoFactorService.class);
+        when(authService.getTwoFactorService()).thenReturn(twoFactor);
+        when(twoFactor.getStatus(playerUuid)).thenReturn(
+                CompletableFuture.completedFuture(new TwoFactorService.StatusInfo(true, 5)),
+                CompletableFuture.completedFuture(new TwoFactorService.StatusInfo(true, 2)));
+
+        commandExecutor.executeTwoFactor(playerUuid, "Steve", new String[]{"status"}, "127.0.0.1").join();
+        verify(platform).sendMessage(eq(playerUuid), contains("remaining: §f5"));
+        verify(platform, never()).sendMessage(eq(playerUuid), contains("/2fa regenerate"));
+
+        commandExecutor.executeTwoFactor(playerUuid, "Steve", new String[]{"status"}, "127.0.0.1").join();
+        verify(platform).sendMessage(eq(playerUuid), contains("remaining: §f2"));
+        verify(platform).sendMessage(eq(playerUuid), contains("/2fa regenerate"));
+    }
+
+    @Test
+    @DisplayName("2FA regenerate replaces backup codes and sends the new list")
+    void twoFactorRegenerateSendsNewBackupCodes() {
+        UUID playerUuid = UUID.randomUUID();
+        when(restrictionAdapter.isAuthenticated(playerUuid)).thenReturn(true);
+        TwoFactorService twoFactor = mock(TwoFactorService.class);
+        when(authService.getTwoFactorService()).thenReturn(twoFactor);
+        when(twoFactor.regenerateBackupCodes(eq(playerUuid), eq("123456"), any())).thenReturn(
+                CompletableFuture.completedFuture(new TwoFactorService.Outcome(
+                        TwoFactorService.Status.OK, false, null, null, List.of("AAAAA-BBBBB", "CCCCC-DDDDD"), 2)));
+
+        commandExecutor.executeTwoFactor(playerUuid, "Steve", new String[]{"regenerate", "123456"}, "127.0.0.1").join();
+
+        verify(platform).sendMessage(eq(playerUuid), contains("invalidated"));
+        verify(platform).sendMessage(eq(playerUuid), contains("AAAAA-BBBBB  CCCCC-DDDDD"));
+    }
+
+    @Test
     @DisplayName("2FA enable sends the setup URI as a click-to-copy message")
     void twoFactorEnableSendsCopyableSetupLink() {
         UUID playerUuid = UUID.randomUUID();

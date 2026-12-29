@@ -27,7 +27,7 @@ commands:
     usage: /authstatus
   2fa:
     description: Set up or use two-factor authentication.
-    usage: /2fa <code|enable|confirm <code>|disable <code>|status>
+    usage: /2fa <code|enable|confirm <code>|disable <code>|regenerate <code>|status>
   sessions:
     description: Show or end your saved login sessions.
     usage: /sessions [revoke]

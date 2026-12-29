@@ -49,6 +49,12 @@ class TwoFactorServiceTest {
         public CompletableFuture<Boolean> consumeBackupCode(Long id, String hash) {
             return CompletableFuture.completedFuture(backup.remove(hash));
         }
+        public CompletableFuture<Boolean> replaceBackupCodes(Long id, long step, List<String> hashes) {
+            if (!enabled || step <= lastStep) return CompletableFuture.completedFuture(false);
+            lastStep = step;
+            backup = new ArrayList<>(hashes);
+            return CompletableFuture.completedFuture(true);
+        }
         public CompletableFuture<Void> disable(Long id) {
             secret = null; enabled = false; backup = new ArrayList<>();
             return CompletableFuture.completedFuture(null);
@@ -179,6 +185,40 @@ class TwoFactorServiceTest {
         assertEquals(TwoFactorService.Status.INVALID_CODE, first.join().status());
         assertEquals(TwoFactorService.Status.INVALID_CODE, service.verifyLogin(uuid, "654321", ip).join().status(),
                 "the guard is released once the first check ends");
+    }
+
+    @Test
+    void regenerateRequiresAuthenticatorCodeAndInvalidatesOldBackupCodes() {
+        List<String> original = enable();
+        assertEquals(new TwoFactorService.StatusInfo(true, 8), service.getStatus(uuid).join());
+
+        // A backup code must not be accepted to regenerate backup codes.
+        assertEquals(TwoFactorService.Status.INVALID_CODE,
+                service.regenerateBackupCodes(uuid, original.get(0), ip).join().status());
+        assertEquals(8, service.getStatus(uuid).join().backupCodesRemaining());
+
+        // Using a backup code decrements the remaining count and reports it on login.
+        TwoFactorService.Outcome backupLogin = service.verifyLogin(uuid, original.get(0), ip).join();
+        assertEquals(TwoFactorService.Status.OK, backupLogin.status());
+        assertEquals(7, backupLogin.remainingBackupCodes());
+        assertEquals(7, service.getStatus(uuid).join().backupCodesRemaining());
+
+        // Confirming with an authenticator TOTP code issues 8 fresh codes and invalidates old ones.
+        repository.lastStep = 0;
+        String totpCode = currentCode();
+        TwoFactorService.Outcome regenerated = service.regenerateBackupCodes(uuid, totpCode, ip).join();
+        assertEquals(TwoFactorService.Status.OK, regenerated.status());
+        assertEquals(8, regenerated.backupCodes().size());
+        assertEquals(8, service.getStatus(uuid).join().backupCodesRemaining());
+        assertEquals(TwoFactorService.Status.INVALID_CODE,
+                service.regenerateBackupCodes(uuid, totpCode, ip).join().status(),
+                "the same TOTP code cannot regenerate twice");
+        assertEquals(TwoFactorService.Status.INVALID_CODE,
+                service.verifyLogin(uuid, original.get(1), ip).join().status(),
+                "old backup codes are invalidated");
+        assertEquals(TwoFactorService.Status.OK,
+                service.verifyLogin(uuid, regenerated.backupCodes().get(0), ip).join().status(),
+                "new backup codes work");
     }
 
     @Test

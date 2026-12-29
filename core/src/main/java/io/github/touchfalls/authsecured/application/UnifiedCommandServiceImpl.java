@@ -253,6 +253,12 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                             if (outcome.newAddress()) {
                                 platform.sendMessage(playerUuid, message(playerUuid, "messages.login-new-address"));
                             }
+                            if (outcome.remainingBackupCodes() >= 0
+                                    && outcome.remainingBackupCodes() <= TwoFactorService.LOW_BACKUP_CODES_THRESHOLD) {
+                                platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-backup-low",
+                                        "&eOnly &f{count} &ebackup code(s) left. Regenerate them with &b/2fa regenerate <code>&e.",
+                                        Map.of("count", String.valueOf(outcome.remainingBackupCodes()))));
+                            }
                         } else {
                             platform.sendMessage(playerUuid, message(playerUuid, twoFactorKey(outcome.status())));
                         }
@@ -265,11 +271,24 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
             case "enable" -> result = twoFactor.beginSetup(playerUuid);
             case "confirm" -> result = args.length == 2 ? twoFactor.confirmSetup(playerUuid, args[1], ipHash) : null;
             case "disable" -> result = args.length == 2 ? twoFactor.disable(playerUuid, args[1], ipHash) : null;
+            case "regenerate" -> result = args.length == 2 ? twoFactor.regenerateBackupCodes(playerUuid, args[1], ipHash) : null;
             case "status", "" -> {
-                return twoFactor.isEnabled(playerUuid)
-                        .thenAccept(enabled -> platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid,
-                                message(playerUuid, enabled
-                                        ? "messages.two-factor-status-on" : "messages.two-factor-status-off"))))
+                return twoFactor.getStatus(playerUuid)
+                        .thenAccept(status -> platform.runTaskForPlayer(playerUuid, () -> {
+                            if (!status.enabled()) {
+                                platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-status-off"));
+                                return;
+                            }
+                            platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-status-on"));
+                            platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-backup-remaining",
+                                    "&7Backup codes remaining: &f{count}",
+                                    Map.of("count", String.valueOf(status.backupCodesRemaining()))));
+                            if (status.backupCodesRemaining() <= TwoFactorService.LOW_BACKUP_CODES_THRESHOLD) {
+                                platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-backup-low",
+                                        "&eOnly &f{count} &ebackup code(s) left. Regenerate them with &b/2fa regenerate <code>&e.",
+                                        Map.of("count", String.valueOf(status.backupCodesRemaining()))));
+                            }
+                        }))
                         .exceptionally(throwable -> twoFactorFailed(playerUuid, throwable));
             }
             default -> result = null;
@@ -294,6 +313,11 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                         platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-setup-next"));
                     } else if ("confirm".equals(first)) {
                         platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-enabled"));
+                        platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-backup-codes", "",
+                                Map.of("codes", String.join("  ", outcome.backupCodes()))));
+                    } else if ("regenerate".equals(first)) {
+                        platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-backup-regenerated",
+                                "&aOld backup codes were invalidated. Save these new backup codes, each works once:"));
                         platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-backup-codes", "",
                                 Map.of("codes", String.join("  ", outcome.backupCodes()))));
                     } else {

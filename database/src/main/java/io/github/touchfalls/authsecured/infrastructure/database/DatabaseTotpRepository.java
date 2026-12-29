@@ -98,6 +98,14 @@ public class DatabaseTotpRepository implements TotpRepository {
     }
 
     @Override
+    public CompletableFuture<Boolean> replaceBackupCodes(Long accountId, long step, List<String> backupCodeHashes) {
+        return DatabaseTasks.supplyAsync(() -> update(
+                "UPDATE accounts SET totp_last_step = ?, totp_backup_codes = ? "
+                        + "WHERE id = ? AND totp_enabled = ? AND totp_last_step < ?",
+                step, String.join(",", backupCodeHashes), accountId, true, step) > 0, executor);
+    }
+
+    @Override
     public CompletableFuture<Void> disable(Long accountId) {
         return DatabaseTasks.runAsync(() -> update(
                 "UPDATE accounts SET totp_secret = NULL, totp_enabled = ?, totp_last_step = 0, "

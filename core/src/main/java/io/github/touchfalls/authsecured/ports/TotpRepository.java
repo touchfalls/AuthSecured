@@ -25,5 +25,8 @@ public interface TotpRepository {
     /** Removes one backup code. False when the account does not have it, so a code works once. */
     CompletableFuture<Boolean> consumeBackupCode(Long accountId, String hash);
 
+    /** Replaces backup codes and marks {@code step} as used. False when 2FA is off or {@code step} was already used. */
+    CompletableFuture<Boolean> replaceBackupCodes(Long accountId, long step, List<String> backupCodeHashes);
+
     CompletableFuture<Void> disable(Long accountId);
 }

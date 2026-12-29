@@ -78,6 +78,20 @@ class DatabaseTotpRepositoryTest {
     }
 
     @Test
+    void replaceBackupCodesAdvancesStepAndInvalidatesOldCodes() {
+        assertFalse(totp.replaceBackupCodes(accountId, 5, List.of("n1")).join(), "disabled account cannot regenerate");
+
+        totp.savePending(accountId, new byte[]{1}).join();
+        totp.enable(accountId, 5, List.of("old1", "old2")).join();
+
+        assertFalse(totp.replaceBackupCodes(accountId, 5, List.of("n1")).join(), "cannot replay step");
+        assertTrue(totp.replaceBackupCodes(accountId, 6, List.of("new1", "new2", "new3")).join());
+        assertFalse(totp.consumeBackupCode(accountId, "old1").join());
+        assertEquals(List.of("new1", "new2", "new3"), totp.find(accountId).join().orElseThrow().backupCodeHashes());
+        assertEquals(6, totp.find(accountId).join().orElseThrow().lastStep());
+    }
+
+    @Test
     void disableForgetsEverything() {
         totp.savePending(accountId, new byte[]{1}).join();
         totp.enable(accountId, 5, List.of("h1")).join();
