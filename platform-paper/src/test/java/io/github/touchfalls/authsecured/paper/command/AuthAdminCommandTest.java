@@ -162,6 +162,10 @@ class AuthAdminCommandTest {
         command.onCommand(sender, null, "authadmin", new String[]{"info", "Steve"});
         verify(sender).sendMessage("permission denied");
         verifyNoInteractions(accounts);
+        assertEquals(List.of(), command.onTabComplete(sender, null, "authadmin", new String[]{"info", ""}));
+        assertEquals(List.of(), command.onTabComplete(sender, null, "authadmin", new String[]{"unlock", ""}));
+        assertEquals(List.of(), command.onTabComplete(sender, null, "authadmin", new String[]{"session", ""}));
+        assertEquals(List.of(), command.onTabComplete(sender, null, "authadmin", new String[]{"audit", ""}));
 
         when(sender.hasPermission("authsecured.admin.info")).thenReturn(true);
         command.onCommand(sender, null, "authadmin", new String[]{"info", "Steve"});

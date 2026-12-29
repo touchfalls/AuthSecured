@@ -4,6 +4,7 @@ import io.github.touchfalls.authsecured.domain.auth.AuthState;
 import org.bukkit.Location;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -83,5 +84,9 @@ public class PlayerRestrictionManager {
 
     public AuthState getAuthState(UUID playerUuid) {
         return playerStates.getOrDefault(playerUuid, AuthState.AUTH_REQUIRED);
+    }
+
+    public Optional<AuthState> findOnlineAuthState(UUID playerUuid) {
+        return Optional.ofNullable(playerStates.get(playerUuid));
     }
 }

@@ -299,26 +299,32 @@ public final class AuthAdminCommand implements TabExecutor {
         if (args.length == 1) {
             return filter(SUBCOMMANDS.stream().filter(value -> hasPermission(sender, value)).toList(), args[0]);
         }
-        if (args.length == 2 && "import".equalsIgnoreCase(args[0]) && hasPermission(sender, "import")) {
+        if (args.length < 2) {
+            return List.of();
+        }
+        String sub = args[0].toLowerCase(Locale.ROOT);
+        if (!hasPermission(sender, sub)) {
+            return List.of();
+        }
+        if (args.length == 2 && "import".equals(sub)) {
             return filter(List.of("easyauth"), args[1]);
         }
-        if (args.length >= 2 && "notifications".equalsIgnoreCase(args[0]) && hasPermission(sender, "notifications")) {
+        if ("notifications".equals(sub)) {
             if (args.length == 2) return filter(List.of("test"), args[1]);
             if (args.length == 3 && "test".equalsIgnoreCase(args[1])) {
                 return filter(List.of("discord", "telegram"), args[2]);
             }
         }
-        if (args.length == 2 && "session".equalsIgnoreCase(args[0])) {
+        if (args.length == 2 && "session".equals(sub)) {
             return filter(List.of("gettimeout", "settimeout"), args[1]);
         }
-        if (args.length == 2 && "audit".equalsIgnoreCase(args[0])) {
+        if (args.length == 2 && "audit".equals(sub)) {
             return filter(List.of("10", "25", "50", "player"), args[1]);
         }
-        if (args.length == 3 && "audit".equalsIgnoreCase(args[0]) && "player".equalsIgnoreCase(args[1])) {
+        if (args.length == 3 && "audit".equals(sub) && "player".equalsIgnoreCase(args[1])) {
             return filter(playerNames(), args[2]);
         }
-        if (args.length == 2 && List.of("info", "unlock", "unregister", "resetpassword")
-                .contains(args[0].toLowerCase(Locale.ROOT))) {
+        if (args.length == 2 && List.of("info", "unlock", "unregister", "resetpassword").contains(sub)) {
             return filter(playerNames(), args[1]);
         }
         return List.of();

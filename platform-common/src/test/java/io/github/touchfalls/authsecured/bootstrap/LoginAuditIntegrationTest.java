@@ -143,7 +143,42 @@ class LoginAuditIntegrationTest {
             assertEquals(INVALID_PASSWORD, auth.login(uuid, "Steve", "wrong".toCharArray(), ip).join());
             String locked = String.join("\n", operations.info("Steve").join());
             assertTrue(locked.contains("Lock: §funtil "), locked);
+
+            // Online status + enabled 2FA (reads from restriction adapter, never touching platform.isPlayerOnline off-thread).
+            assertTrue(auth.unlockAccount("Steve", null).join());
+            var twoFactor = auth.getTwoFactorService();
+            var setup = twoFactor.beginSetup(uuid).join();
+            byte[] secret = decodeBase32(setup.secret());
+            String totpCode = io.github.touchfalls.authsecured.infrastructure.security.TotpService.codeAt(
+                    secret, io.github.touchfalls.authsecured.infrastructure.security.TotpService.stepAt(System.currentTimeMillis()));
+            assertEquals(io.github.touchfalls.authsecured.application.TwoFactorService.Status.OK,
+                    twoFactor.confirmSetup(uuid, totpCode, ip).join().status());
+            var restrictions = mock(io.github.touchfalls.authsecured.ports.PlayerRestrictionAdapter.class);
+            when(restrictions.findOnlineAuthState(uuid))
+                    .thenReturn(java.util.Optional.of(io.github.touchfalls.authsecured.domain.auth.AuthState.AUTHENTICATED));
+            when(container.getPlatform().getRestrictionAdapter()).thenReturn(restrictions);
+
+            String onlineInfo = String.join("\n", operations.info("Steve").join());
+            assertTrue(onlineInfo.contains("online (authenticated)"), onlineInfo);
+            assertTrue(onlineInfo.contains("enabled (8 backup codes)"), onlineInfo);
+            verify(container.getPlatform(), never()).isPlayerOnline(any());
         }
+    }
+
+    private static byte[] decodeBase32(String base32) {
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        int buffer = 0, bits = 0;
+        for (int i = 0; i < base32.length(); i++) {
+            int val = alphabet.indexOf(base32.charAt(i));
+            buffer = (buffer << 5) | val;
+            bits += 5;
+            if (bits >= 8) {
+                bits -= 8;
+                out.write((buffer >> bits) & 0xFF);
+            }
+        }
+        return out.toByteArray();
     }
 
     @Test

@@ -305,15 +305,16 @@ public final class AdminOperations {
     }
 
     private List<String> formatInfo(Account account, int sessionCount, TwoFactorService.StatusInfo twoFactor) {
-        boolean online = container.getPlatform().isPlayerOnline(account.getUuid());
+        // Read online/auth state from the concurrent restriction adapter, never touching the server's
+        // non-thread-safe player map from the database worker thread.
         var adapter = container.getPlatform().getRestrictionAdapter();
-        AuthState authState = online && adapter != null ? adapter.getAuthState(account.getUuid()) : null;
+        var onlineState = adapter != null ? adapter.findOnlineAuthState(account.getUuid()) : java.util.Optional.<AuthState>empty();
         String status;
-        if (!online) {
+        if (onlineState.isEmpty()) {
             status = message("messages.admin-info-status-offline", "offline");
-        } else if (authState == AuthState.AUTHENTICATED) {
+        } else if (onlineState.get() == AuthState.AUTHENTICATED) {
             status = message("messages.admin-info-status-authenticated", "online (authenticated)");
-        } else if (authState == AuthState.PASSWORD_CHANGE_REQUIRED) {
+        } else if (onlineState.get() == AuthState.PASSWORD_CHANGE_REQUIRED) {
             status = message("messages.admin-info-status-password-change", "online (password change required)");
         } else {
             status = message("messages.admin-info-status-unauthenticated", "online (not authenticated)");

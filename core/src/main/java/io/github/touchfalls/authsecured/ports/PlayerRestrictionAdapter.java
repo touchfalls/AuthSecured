@@ -1,6 +1,7 @@
 package io.github.touchfalls.authsecured.ports;
 
 import io.github.touchfalls.authsecured.domain.auth.AuthState;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -21,6 +22,11 @@ public interface PlayerRestrictionAdapter {
     void removePlayer(UUID playerUuid);
     boolean isAuthenticated(UUID playerUuid);
     AuthState getAuthState(UUID playerUuid);
+
+    /** Thread-safe lookup of an online player's auth state; empty when the player is offline. */
+    default Optional<AuthState> findOnlineAuthState(UUID playerUuid) {
+        return Optional.empty();
+    }
 
     /** Snapshot of the online players that are currently authenticated. */
     Set<UUID> getAuthenticatedPlayers();
