@@ -277,6 +277,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                     .exceptionally(throwable -> twoFactorFailed(playerUuid, throwable));
         }
 
+        Object connectionToken = platform.currentConnectionToken(playerUuid);
         CompletableFuture<TwoFactorService.Outcome> result;
         switch (first) {
             case "enable" -> result = twoFactor.beginSetup(playerUuid);
@@ -286,6 +287,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
             case "status", "" -> {
                 return twoFactor.getStatus(playerUuid)
                         .thenAccept(status -> platform.runTaskForPlayer(playerUuid, () -> {
+                            if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
                             if (!status.enabled()) {
                                 platform.sendMessage(playerUuid, message(playerUuid, "messages.two-factor-status-off"));
                                 return;
@@ -308,6 +310,7 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
             return replyTo(playerUuid, "messages.two-factor-usage");
         }
         return result.thenAccept(outcome -> platform.runTaskForPlayer(playerUuid, () -> {
+                    if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
                     if (outcome.status() != TwoFactorService.Status.OK) {
                         platform.sendMessage(playerUuid, message(playerUuid, twoFactorKey(outcome.status())));
                     } else if ("enable".equals(first)) {
@@ -377,21 +380,27 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
             return CompletableFuture.completedFuture(null);
         }
         SessionService sessions = authService.getSessionService();
+        Object connectionToken = platform.currentConnectionToken(playerUuid);
         if (revoke) {
             return authService.revokeSavedSessions(playerUuid)
-                    .whenComplete((ignored, throwable) -> {
+                    .handle((ignored, throwable) -> {
                         if (throwable != null) logFailure("Sessions command", throwable);
-                        platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid,
-                                throwable == null
-                                        ? message(playerUuid, "messages.sessions-revoked",
-                                                "&aAll saved sessions were ended. You stay logged in on this connection.")
-                                        : message(playerUuid, "messages.error")));
+                        platform.runTaskForPlayer(playerUuid, () -> {
+                            if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
+                            platform.sendMessage(playerUuid,
+                                    throwable == null
+                                            ? message(playerUuid, "messages.sessions-revoked",
+                                                    "&aAll saved sessions were ended. You stay logged in on this connection.")
+                                            : message(playerUuid, "messages.error"));
+                        });
+                        return null;
                     });
         }
         return sessions.getActiveSessions(playerUuid)
-                .whenComplete((summary, throwable) -> {
+                .handle((summary, throwable) -> {
                     if (throwable != null) logFailure("Sessions command", throwable);
                     platform.runTaskForPlayer(playerUuid, () -> {
+                        if (!Objects.equals(connectionToken, platform.currentConnectionToken(playerUuid))) return;
                         if (throwable != null) {
                             platform.sendMessage(playerUuid, message(playerUuid, "messages.error"));
                             return;
@@ -399,19 +408,18 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                         platform.sendMessage(playerUuid, message(playerUuid, "messages.sessions-count",
                                 "&eActive saved sessions: &f{count}",
                                 Map.of("count", String.valueOf(summary.count()))));
-                        if (summary.count() > 0 && summary.expiresAt() != null) {
-                            long remaining = java.time.Duration.between(Instant.now(), summary.expiresAt()).getSeconds();
-                            if (remaining > 0) {
-                                String formatted = localizationManager.formatDuration(
-                                        platform.getPlayerLocale(playerUuid), remaining);
-                                platform.sendMessage(playerUuid, message(playerUuid, "messages.sessions-remaining",
-                                        "&7Session expires in: &f{remaining}",
-                                        Map.of("remaining", formatted)));
-                            }
+                        Instant now = Instant.now();
+                        if (summary.count() > 0 && summary.expiresAt() != null && summary.expiresAt().isAfter(now)) {
+                            long remaining = Math.max(1L, java.time.Duration.between(now, summary.expiresAt()).getSeconds());
+                            String formatted = localizationManager.formatDuration(
+                                    platform.getPlayerLocale(playerUuid), remaining);
+                            platform.sendMessage(playerUuid, message(playerUuid, "messages.sessions-remaining",
+                                    "&7Session expires in: &f{remaining}",
+                                    Map.of("remaining", formatted)));
                         }
                     });
-                })
-                .thenApply(ignored -> null);
+                    return null;
+                });
     }
 
     @Override

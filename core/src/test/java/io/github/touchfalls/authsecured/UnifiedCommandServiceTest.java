@@ -412,6 +412,64 @@ class UnifiedCommandServiceTest {
     }
 
     @Test
+    @DisplayName("2FA regenerate never sends backup codes to a different reconnected player under the same UUID")
+    void twoFactorRegenerateDropsSecretsWhenConnectionChanged() {
+        UUID playerUuid = UUID.randomUUID();
+        when(restrictionAdapter.isAuthenticated(playerUuid)).thenReturn(true);
+        when(platform.currentConnectionToken(playerUuid)).thenReturn(new Object(), new Object());
+        TwoFactorService twoFactor = mock(TwoFactorService.class);
+        when(authService.getTwoFactorService()).thenReturn(twoFactor);
+        when(twoFactor.regenerateBackupCodes(eq(playerUuid), eq("123456"), any())).thenReturn(
+                CompletableFuture.completedFuture(new TwoFactorService.Outcome(
+                        TwoFactorService.Status.OK, false, null, null, List.of("SECRET-CODE1"), 1)));
+
+        commandExecutor.executeTwoFactor(playerUuid, "Steve", new String[]{"regenerate", "123456"}, "127.0.0.1").join();
+
+        verify(platform, never()).sendMessage(eq(playerUuid), anyString());
+    }
+
+    @Test
+    @DisplayName("2FA login using a backup code warns when two or fewer backup codes remain")
+    void twoFactorBackupLoginWarnsOnLowRemainingCodes() {
+        UUID playerUuid = UUID.randomUUID();
+        TwoFactorService twoFactor = mock(TwoFactorService.class);
+        when(authService.getTwoFactorService()).thenReturn(twoFactor);
+        Object token = new Object();
+        when(platform.currentConnectionToken(playerUuid)).thenReturn(token);
+        when(authService.loginWithDetails(eq(playerUuid), eq("TestPlayer"), any(), any()))
+                .thenReturn(CompletableFuture.completedFuture(LoginService.LoginOutcome.of(AuthResult.TWO_FACTOR_REQUIRED)));
+        when(twoFactor.verifyLogin(eq(playerUuid), eq("BACKUP-CODE"), any())).thenReturn(CompletableFuture.completedFuture(
+                new TwoFactorService.Outcome(TwoFactorService.Status.OK, false, null, null, List.of(), 1, 0)));
+
+        commandExecutor.executeLogin(playerUuid, "TestPlayer", "Pass123456!".toCharArray(), "127.0.0.1").join();
+        commandExecutor.executeTwoFactor(playerUuid, "TestPlayer", new String[]{"BACKUP-CODE"}, "127.0.0.1").join();
+
+        verify(platform).sendMessage(eq(playerUuid), contains("/2fa regenerate"));
+    }
+
+    @Test
+    @DisplayName("Sessions command recovers from database failures and formats sub-second remaining time")
+    void sessionsRecoversFromDatabaseFailureAndFormatsSubSecondRemaining() {
+        UUID playerUuid = UUID.randomUUID();
+        PlatformLogger logger = mock(PlatformLogger.class);
+        when(platform.getLogger()).thenReturn(logger);
+        SessionService sessionService = mock(SessionService.class);
+        when(authService.getSessionService()).thenReturn(sessionService);
+        when(restrictionAdapter.isAuthenticated(playerUuid)).thenReturn(true);
+        when(sessionService.getActiveSessions(playerUuid)).thenReturn(
+                CompletableFuture.failedFuture(new IllegalStateException("db down")),
+                CompletableFuture.completedFuture(new SessionService.ActiveSessions(1, Instant.now().plusMillis(500))));
+
+        // Must complete normally (not exceptionally) and notify the player of the error.
+        commandExecutor.executeSessions(playerUuid, false).join();
+        verify(platform).sendMessage(eq(playerUuid), contains("internal error"));
+
+        clearInvocations(platform);
+        commandExecutor.executeSessions(playerUuid, false).join();
+        verify(platform).sendMessage(eq(playerUuid), contains("1s"));
+    }
+
+    @Test
     @DisplayName("2FA enable sends the setup URI as a click-to-copy message")
     void twoFactorEnableSendsCopyableSetupLink() {
         UUID playerUuid = UUID.randomUUID();
