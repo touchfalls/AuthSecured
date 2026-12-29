@@ -21,7 +21,6 @@ import org.bukkit.plugin.Plugin;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
 public class PlayerConnectionListener implements Listener {
@@ -98,21 +97,15 @@ public class PlayerConnectionListener implements Listener {
         String rawIp = (socketAddress != null && socketAddress.getAddress() != null) ? socketAddress.getAddress().getHostAddress() : "";
         byte[] hashedIp = ipHashService.hashIp(rawIp);
 
-        authService.restoreSessionWithDetails(uuid, playerName, hashedIp).thenAccept(outcome -> {
+        authService.restoreSession(uuid, playerName, hashedIp).thenAccept(result -> {
             scheduler.schedule(player, () -> {
                 if (!isCurrentPlayer(player, uuid)) return;
-                AuthResult result = outcome.result();
                 if (result == AuthResult.SUCCESS || result == AuthResult.SUCCESS_NEW_ADDRESS) {
                     restrictionManager.setPlayerAuthenticated(uuid);
                     authenticationTimeoutService.clear(uuid);
                     sendLocalized(player, "messages.session-restored", "&aSession restored automatically!");
                     if (result == AuthResult.SUCCESS_NEW_ADDRESS) {
                         sendLocalized(player, "messages.login-new-address", "&eLogin from a new address.");
-                    }
-                    if (outcome.failedAttempts() > 0) {
-                        sendLocalized(player, "messages.login-failed-attempts-notice",
-                                "&eWarning: &f{count} &efailed login attempt(s) occurred since your last login.",
-                                Map.of("count", String.valueOf(outcome.failedAttempts())));
                     }
                 } else {
                     authService.isRegistered(uuid).thenAccept(registered -> {
@@ -139,11 +132,6 @@ public class PlayerConnectionListener implements Listener {
     @SuppressWarnings("deprecation") // Player.locale() is Paper-only; getLocale() also works on Spigot.
     private void sendLocalized(Player player, String key, String fallback) {
         player.sendMessage(configManager.getMessageForLocale(player.getLocale(), key, fallback));
-    }
-
-    @SuppressWarnings("deprecation") // Player.locale() is Paper-only; getLocale() also works on Spigot.
-    private void sendLocalized(Player player, String key, String fallback, Map<String, String> placeholders) {
-        player.sendMessage(configManager.getMessageForLocale(player.getLocale(), key, fallback, placeholders));
     }
 
     @EventHandler

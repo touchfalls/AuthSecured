@@ -114,7 +114,7 @@ class LoginAuditIntegrationTest {
     }
 
     @Test
-    void sessionRestoreReportsAndClearsFailedLoginAttemptsOnce() throws Exception {
+    void sessionRestorePreservesFailedLoginAttemptsAndAccountLock() throws Exception {
         try (var container = start()) {
             var auth = container.getAuthService();
             var uuid = UUID.randomUUID();
@@ -123,13 +123,19 @@ class LoginAuditIntegrationTest {
             assertEquals(SUCCESS, auth.login(uuid, "Steve", "SafeExample42".toCharArray(), ip).join());
             assertEquals(INVALID_PASSWORD, auth.login(uuid, "Steve", "wrong".toCharArray(), ip).join());
 
-            var firstRestore = auth.restoreSessionWithDetails(uuid, "Steve", ip).join();
-            assertEquals(SUCCESS, firstRestore.result());
-            assertEquals(1, firstRestore.failedAttempts());
+            // Session restore must never reset brute-force counters without verifying the password.
+            assertEquals(SUCCESS, auth.restoreSession(uuid, "Steve", ip).join());
+            var afterPasswordLogin = auth.loginWithDetails(uuid, "Steve", "SafeExample42".toCharArray(), ip).join();
+            assertEquals(SUCCESS, afterPasswordLogin.result());
+            assertEquals(1, afterPasswordLogin.failedAttempts());
 
-            var secondRestore = auth.restoreSessionWithDetails(uuid, "Steve", ip).join();
-            assertEquals(SUCCESS, secondRestore.result());
-            assertEquals(0, secondRestore.failedAttempts());
+            // Trigger timed lock (max-attempts=2) and verify session restore does not unlock the account.
+            assertEquals(INVALID_PASSWORD, auth.login(uuid, "Steve", "wrong".toCharArray(), ip).join());
+            assertEquals(INVALID_PASSWORD, auth.login(uuid, "Steve", "wrong".toCharArray(), ip).join());
+            assertEquals(SUCCESS, auth.restoreSession(uuid, "Steve", ip).join());
+            var locked = container.getAccountRepository().findByUuid(uuid).join().orElseThrow();
+            assertEquals(2, locked.getFailedLoginAttempts());
+            assertTrue(locked.isLocked(java.time.Instant.now()));
         }
     }
 

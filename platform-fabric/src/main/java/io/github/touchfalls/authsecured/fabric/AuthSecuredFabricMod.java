@@ -127,9 +127,8 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
             }
 
             byte[] ipHash = container.getIpHashService().hashIp(address);
-            container.getAuthService().restoreSessionWithDetails(uuid, player.getName().getString(), ipHash)
-                    .thenCompose(outcome -> {
-                        AuthResult result = outcome.result();
+            container.getAuthService().restoreSession(uuid, player.getName().getString(), ipHash)
+                    .thenCompose(result -> {
                         if (result == AuthResult.SUCCESS || result == AuthResult.SUCCESS_NEW_ADDRESS) {
                             runForCurrentConnection(uuid, connectionId, () -> {
                                 restrictionAdapter.setPlayerAuthenticated(uuid);
@@ -138,11 +137,6 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
                                         "§aSession restored automatically!"));
                                 if (result == AuthResult.SUCCESS_NEW_ADDRESS) {
                                     platform.sendMessage(uuid, message(uuid, "messages.login-new-address", "§eLogin from a new address."));
-                                }
-                                if (outcome.failedAttempts() > 0) {
-                                    platform.sendMessage(uuid, message(uuid, "messages.login-failed-attempts-notice",
-                                            "§eWarning: §f{count} §efailed login attempt(s) occurred since your last login.",
-                                            Map.of("count", String.valueOf(outcome.failedAttempts()))));
                                 }
                             });
                             return java.util.concurrent.CompletableFuture.completedFuture(null);
@@ -328,14 +322,10 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
     }
 
     public String message(UUID playerUuid, String key, String fallback) {
-        return message(playerUuid, key, fallback, null);
-    }
-
-    public String message(UUID playerUuid, String key, String fallback, Map<String, String> placeholders) {
         DependencyContainer currentContainer = container;
         return currentContainer != null
                 ? currentContainer.getConfigManager().getMessageForLocale(
-                        platform.getPlayerLocale(playerUuid), key, fallback, placeholders)
+                        platform.getPlayerLocale(playerUuid), key, fallback)
                 : fallback;
     }
 

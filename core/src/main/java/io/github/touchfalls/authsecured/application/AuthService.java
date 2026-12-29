@@ -60,33 +60,11 @@ public class AuthService {
     }
 
     public CompletableFuture<AuthResult> restoreSession(UUID playerUuid, String username, byte[] ipHash) {
-        return restoreSessionWithDetails(playerUuid, username, ipHash).thenApply(LoginService.LoginOutcome::result);
-    }
-
-    public CompletableFuture<LoginService.LoginOutcome> restoreSessionWithDetails(
-            UUID playerUuid, String username, byte[] ipHash) {
         return sessionService.findValidSession(playerUuid, ipHash).thenCompose(found -> {
-            if (found.isEmpty()) {
-                return CompletableFuture.completedFuture(LoginService.LoginOutcome.of(AuthResult.NO_SESSION));
-            }
-            CompletableFuture<Boolean> addressChanged =
-                    loginService.notePreviousAddress(found.get().getAccountId(), username, ipHash);
-            CompletableFuture<Integer> failedAttempts = consumeFailedAttemptsForNotice(playerUuid);
-            return addressChanged.thenCombine(failedAttempts, (changed, failures) ->
-                    new LoginService.LoginOutcome(
-                            changed ? AuthResult.SUCCESS_NEW_ADDRESS : AuthResult.SUCCESS, failures));
+            if (found.isEmpty()) return CompletableFuture.completedFuture(AuthResult.NO_SESSION);
+            return loginService.notePreviousAddress(found.get().getAccountId(), username, ipHash)
+                    .thenApply(changed -> changed ? AuthResult.SUCCESS_NEW_ADDRESS : AuthResult.SUCCESS);
         });
-    }
-
-    private CompletableFuture<Integer> consumeFailedAttemptsForNotice(UUID playerUuid) {
-        return accountRepository.findByUuid(playerUuid).thenCompose(opt -> {
-            if (opt.isEmpty()) return CompletableFuture.completedFuture(0);
-            Account account = opt.get();
-            int failures = Math.max(0, account.getFailedLoginAttempts());
-            if (failures == 0) return CompletableFuture.completedFuture(0);
-            return accountRepository.resetFailedAttemptsAtomic(account.getId(), Instant.now())
-                    .thenApply(ignored -> failures);
-        }).exceptionally(error -> 0);
     }
 
     public CompletableFuture<Void> revokeSavedSessions(UUID playerUuid) {
