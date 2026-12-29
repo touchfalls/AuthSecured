@@ -86,6 +86,8 @@ public class SessionService {
         return found.thenApply(opt -> opt.filter(session -> isValid(session, playerIpHash)));
     }
 
+    public record ActiveSessions(int count, Instant expiresAt) { }
+
     public CompletableFuture<Integer> countActiveSessions(UUID playerUuid) {
         if (!enabled) {
             return CompletableFuture.completedFuture(0);
@@ -97,6 +99,26 @@ public class SessionService {
             });
         }
         return sessionRepository.countActiveByPlayerUuid(playerUuid);
+    }
+
+    /** Count of active sessions and expiry time of the newest active session (null when none). */
+    public CompletableFuture<ActiveSessions> getActiveSessions(UUID playerUuid) {
+        if (!enabled) {
+            return CompletableFuture.completedFuture(new ActiveSessions(0, null));
+        }
+        if (!persistent) {
+            return initialization.thenApply(ignored -> {
+                Session session = volatileSessions.get(playerUuid);
+                return session != null && session.isValid(Instant.now())
+                        ? new ActiveSessions(1, session.getExpiresAt())
+                        : new ActiveSessions(0, null);
+            });
+        }
+        return sessionRepository.countActiveByPlayerUuid(playerUuid).thenCompose(count -> {
+            if (count <= 0) return CompletableFuture.completedFuture(new ActiveSessions(0, null));
+            return sessionRepository.findActiveByPlayerUuid(playerUuid)
+                    .thenApply(opt -> new ActiveSessions(count, opt.map(Session::getExpiresAt).orElse(null)));
+        });
     }
 
     public CompletableFuture<Void> revokeSession(UUID sessionId) {

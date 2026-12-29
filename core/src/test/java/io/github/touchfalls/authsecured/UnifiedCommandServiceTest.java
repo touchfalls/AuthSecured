@@ -220,17 +220,25 @@ class UnifiedCommandServiceTest {
     }
 
     @Test
-    @DisplayName("Sessions command shows the count, revoke ends sessions but keeps the player logged in")
+    @DisplayName("Sessions command shows the count and remaining time, revoke ends sessions but keeps the player logged in")
     void sessionsShowsCountAndRevokeKeepsTheConnectionAuthenticated() {
         UUID playerUuid = UUID.randomUUID();
         SessionService sessionService = mock(SessionService.class);
         when(authService.getSessionService()).thenReturn(sessionService);
         when(restrictionAdapter.isAuthenticated(playerUuid)).thenReturn(true);
-        when(sessionService.countActiveSessions(playerUuid)).thenReturn(CompletableFuture.completedFuture(3));
+        when(sessionService.getActiveSessions(playerUuid)).thenReturn(
+                CompletableFuture.completedFuture(new SessionService.ActiveSessions(3, Instant.now().plusSeconds(1200))),
+                CompletableFuture.completedFuture(new SessionService.ActiveSessions(0, null)));
         when(authService.revokeSavedSessions(playerUuid)).thenReturn(CompletableFuture.completedFuture(null));
 
         commandExecutor.executeSessions(playerUuid, false).join();
         verify(platform).sendMessage(eq(playerUuid), contains("3"));
+        verify(platform).sendMessage(eq(playerUuid), contains("expires in:"));
+
+        clearInvocations(platform);
+        commandExecutor.executeSessions(playerUuid, false).join();
+        verify(platform).sendMessage(eq(playerUuid), contains("0"));
+        verify(platform, never()).sendMessage(eq(playerUuid), contains("expires in:"));
 
         commandExecutor.executeSessions(playerUuid, true).join();
         verify(authService).revokeSavedSessions(playerUuid);

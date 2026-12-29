@@ -132,6 +132,28 @@ public class LocalizationManager {
         return resolveLanguage(this.snapshot, clientLocale);
     }
 
+    public String formatDuration(String clientLocale, long totalSeconds) {
+        long clamped = Math.max(0L, totalSeconds);
+        long days = clamped / 86_400L;
+        long hours = (clamped % 86_400L) / 3_600L;
+        long minutes = (clamped % 3_600L) / 60L;
+        long seconds = clamped % 60L;
+        if (days > 0) {
+            return getMessageForLocale(clientLocale, "messages.duration-days", "{days}d {hours}h",
+                    Map.of("days", Long.toString(days), "hours", Long.toString(hours)));
+        }
+        if (hours > 0) {
+            return getMessageForLocale(clientLocale, "messages.duration-hours", "{hours}h {minutes}m",
+                    Map.of("hours", Long.toString(hours), "minutes", Long.toString(minutes)));
+        }
+        if (minutes > 0) {
+            return getMessageForLocale(clientLocale, "messages.duration-minutes", "{minutes}m {seconds}s",
+                    Map.of("minutes", Long.toString(minutes), "seconds", Long.toString(seconds)));
+        }
+        return getMessageForLocale(clientLocale, "messages.duration-seconds", "{seconds}s",
+                Map.of("seconds", Long.toString(seconds)));
+    }
+
     private static String resolveLanguage(Snapshot current, String clientLocale) {
         if (!current.autoDetectLanguage() || clientLocale == null || clientLocale.isBlank()) {
             return current.defaultLanguage();

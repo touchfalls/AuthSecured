@@ -181,4 +181,27 @@ class SessionServiceTest {
         assertFalse(service.isValidActiveSession(playerUuid).join());
         Mockito.verify(repository, Mockito.never()).extendActive(Mockito.any(), Mockito.any());
     }
+
+    @Test
+    void activeSessionsReturnsCountAndExpiry() {
+        SessionRepository repository = Mockito.mock(SessionRepository.class);
+        UUID playerUuid = UUID.randomUUID();
+        Session session = Session.create(1L, playerUuid, "server1", 1800);
+        Mockito.when(repository.countActiveByPlayerUuid(playerUuid))
+                .thenReturn(CompletableFuture.completedFuture(2), CompletableFuture.completedFuture(0));
+        Mockito.when(repository.findActiveByPlayerUuid(playerUuid))
+                .thenReturn(CompletableFuture.completedFuture(java.util.Optional.of(session)));
+
+        SessionService persistent = new SessionService(repository, true, true, 1800, false);
+        SessionService.ActiveSessions active = persistent.getActiveSessions(playerUuid).join();
+        assertEquals(2, active.count());
+        assertEquals(session.getExpiresAt(), active.expiresAt());
+
+        SessionService.ActiveSessions none = persistent.getActiveSessions(playerUuid).join();
+        assertEquals(0, none.count());
+        assertNull(none.expiresAt());
+
+        SessionService disabled = new SessionService(repository, false, true, 1800, false);
+        assertEquals(new SessionService.ActiveSessions(0, null), disabled.getActiveSessions(playerUuid).join());
+    }
 }

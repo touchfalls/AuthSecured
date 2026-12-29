@@ -377,15 +377,28 @@ public class UnifiedCommandServiceImpl implements UnifiedCommandExecutor {
                                         : message(playerUuid, "messages.error")));
                     });
         }
-        return sessions.countActiveSessions(playerUuid)
-                .whenComplete((count, throwable) -> {
+        return sessions.getActiveSessions(playerUuid)
+                .whenComplete((summary, throwable) -> {
                     if (throwable != null) logFailure("Sessions command", throwable);
-                    platform.runTaskForPlayer(playerUuid, () -> platform.sendMessage(playerUuid,
-                            throwable == null
-                                    ? message(playerUuid, "messages.sessions-count",
-                                            "&eActive saved sessions: &f{count}",
-                                            Map.of("count", String.valueOf(count)))
-                                    : message(playerUuid, "messages.error")));
+                    platform.runTaskForPlayer(playerUuid, () -> {
+                        if (throwable != null) {
+                            platform.sendMessage(playerUuid, message(playerUuid, "messages.error"));
+                            return;
+                        }
+                        platform.sendMessage(playerUuid, message(playerUuid, "messages.sessions-count",
+                                "&eActive saved sessions: &f{count}",
+                                Map.of("count", String.valueOf(summary.count()))));
+                        if (summary.count() > 0 && summary.expiresAt() != null) {
+                            long remaining = java.time.Duration.between(Instant.now(), summary.expiresAt()).getSeconds();
+                            if (remaining > 0) {
+                                String formatted = localizationManager.formatDuration(
+                                        platform.getPlayerLocale(playerUuid), remaining);
+                                platform.sendMessage(playerUuid, message(playerUuid, "messages.sessions-remaining",
+                                        "&7Session expires in: &f{remaining}",
+                                        Map.of("remaining", formatted)));
+                            }
+                        }
+                    });
                 })
                 .thenApply(ignored -> null);
     }

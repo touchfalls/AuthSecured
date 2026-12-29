@@ -140,6 +140,17 @@ class LocalizationManagerTest {
     }
 
     @Test
+    void formatsDurationsInTheRequestedLocale() {
+        localizationManager.init("en", true);
+        assertEquals("45s", localizationManager.formatDuration("en_us", 45));
+        assertEquals("12m 5s", localizationManager.formatDuration("en_us", 725));
+        assertEquals("2h 30m", localizationManager.formatDuration("en_us", 9_000));
+        assertEquals("1d 3h", localizationManager.formatDuration("en_us", 97_200));
+        assertEquals("12м 5с", localizationManager.formatDuration("ru_ru", 725));
+        assertEquals("1д 3ч", localizationManager.formatDuration("ru_ru", 97_200));
+    }
+
+    @Test
     void twoFactorSetupLinkPreservesQueryParametersInEveryLanguage() {
         String uri = "otpauth://totp/AuthSecured:Steve?secret=ABC&issuer=AuthSecured&algorithm=SHA1&digits=6&period=30";
         for (String language : BUNDLED_LANGUAGES) {
