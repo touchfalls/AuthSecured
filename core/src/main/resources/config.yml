@@ -5,8 +5,11 @@
 # hashing, and notification endpoint changes require a full server restart.
 # Durations are in seconds and memory values are in KiB unless stated otherwise.
 
-# Message language. Available values: en, ru, es, it, fr.
+# Default message language and fallback. Available values: en, ru, es, it, fr.
 language: "en"
+# Automatically detect each player's Minecraft client language.
+# Console and unsupported client languages fall back to the default language above.
+auto-detect-language: true
 
 database:
   # Storage engine: sqlite (simple, no external server) or postgresql.
@@ -132,6 +135,7 @@ admin:
   fabric-permission-levels:
     # Fallback vanilla OP levels 0..4 when fabric-permissions-api (LuckPerms) is not installed.
     status: 2
+    info: 2
     doctor: 3
     notifications: 3
     reload: 3

@@ -1,4 +1,4 @@
-# AuthSecured 1.4.0
+# AuthSecured 1.4.1
 
 AuthSecured is one authentication codebase delivered as either a server plugin
 or a Fabric server mod. It supports Minecraft 1.21 through the current stable
@@ -6,9 +6,9 @@ release, 26.4.1.
 
 ## Platforms
 
-- Paper, Purpur, Folia, Spigot, and Leaf: install `authsecured-paper-1.4.0.jar`
+- Paper, Purpur, Folia, Spigot, and Leaf: install `authsecured-paper-1.4.1.jar`
   in `plugins/`.
-- Fabric: install `authsecured-fabric-1.4.0+mc26.x.jar` for any `26.x` release
+- Fabric: install `authsecured-fabric-1.4.1+mc26.x.jar` for any `26.x` release
   (`26.1`–`26.4.1`), or the exact `+mc1.21.1` / `+mc1.21.11` JAR in `mods/`,
   together with the matching Fabric API release.
 - Minecraft 1.21.x requires Java 21. Minecraft 26.x requires Java 25 or newer.
@@ -53,8 +53,8 @@ select Java 21 for Paper / Minecraft 1.21.x and Java 25-compatible bytecode for 
 
 This runs every unit/integration test and builds:
 
-- `build/libs/authsecured-paper-1.4.0.jar`
-- `build/libs/authsecured-fabric-1.4.0+mc26.x.jar`
+- `build/libs/authsecured-paper-1.4.1.jar`
+- `build/libs/authsecured-fabric-1.4.1+mc26.x.jar`
 
 Build every supported Fabric target:
 
@@ -120,8 +120,9 @@ target different server APIs.
 | `/logout` | `/logout` | everyone |
 | `/authstatus` | `/authstatus` | everyone |
 | `/sessions` | `/sessions [revoke]` shows or ends your saved sessions | everyone |
-| `/2fa` | `/2fa enable`, `/2fa confirm <code>`, `/2fa disable <code>`, `/2fa status`; after `/login`, `/2fa <code>` finishes the login | everyone |
+| `/2fa` | `/2fa enable`, `/2fa confirm <code>`, `/2fa disable <code>`, `/2fa regenerate <code>`, `/2fa status`. After `/login`, `/2fa <code>` finishes the login | everyone |
 | `/authadmin status` | show service and database state | `authsecured.admin.status` / level 2 |
+| `/authadmin info <player>` | show account, 2FA and session status | `authsecured.admin.info` / level 2 |
 | `/authadmin doctor` | run configuration diagnostics | `authsecured.admin.doctor` / level 3 |
 | `/authadmin notifications test [discord\|telegram]` | send a test message and report delivery | `authsecured.admin.notifications` / level 3 |
 | `/authadmin reload` | reload runtime configuration | `authsecured.admin.reload` / level 3 |
@@ -131,7 +132,7 @@ target different server APIs.
 | `/authadmin audit player <name> [limit]` | filter audit records by account | `authsecured.admin.audit` / level 3 |
 | `/authadmin unlock <player>` | unlock an account | `authsecured.admin.unlock` / level 3 |
 | `/authadmin unregister <player>` | delete an account | `authsecured.admin.unregister` / level 4 |
-| `/authadmin resetpassword <player>` | generate an expiring temporary password | `authsecured.admin.resetpassword` / level 4 |
+| `/authadmin resetpassword <player>` | generate an expiring temporary password for another player in-game | `authsecured.admin.resetpassword` / level 4 |
 | `/authadmin import easyauth <sqlite-file>` | import accounts from an EasyAuth SQLite database | `authsecured.admin.import` / level 4 |
 
 Paper permission plugins and Fabric permission mods supporting
@@ -139,6 +140,18 @@ Paper permission plugins and Fabric permission mods supporting
 (`authsecured.admin.<operation>`) or the parent `authsecured.admin` node. When
 no Fabric permission provider sets a node, Fabric falls back to the vanilla OP
 levels in `admin.fabric-permission-levels`.
+
+Use `/changepassword` for your own account. An administrative reset revokes saved
+sessions and removes 2FA so the player can recover access. The player must replace
+the temporary password before a session can be saved again. Restoring a saved
+session shows failed login attempts since the last full login and keeps the counter intact.
+
+`/logout` ends local authorization immediately. Both `/logout` and
+`/sessions revoke` revoke the saved session IDs found in a database snapshot.
+If the write fails, the server blocks local auto-restore of those sessions and
+retries the same IDs. If the snapshot cannot be read, the retry uses session IDs
+already observed by this backend. See [deployment notes](docs/deployment.md#deferred-session-revocation-during-database-outages)
+for the scope of this guarantee.
 
 Both alert types are off by default. Enable `notifications.login-failures.enabled`
 for failed attempts or `notifications.new-address.enabled` for successful logins and saved
@@ -150,16 +163,25 @@ through `AUTHSECURED_DISCORD_WEBHOOK`, `AUTHSECURED_TELEGRAM_BOT_TOKEN`, and
 Run `/authadmin doctor` to see the active configuration for each channel. Run
 `/authadmin notifications test` to check delivery to both channels, or add
 `discord` or `telegram` to test one. Each server allows one test send every
-10 seconds. Put direct Telegram chat IDs in quotes in `config.yml`.
+10 seconds. Automatic alerts are limited to 10 events per 10 seconds across all players. Put direct Telegram chat IDs in quotes in `config.yml`.
 
 Audit and expired-session cleanup runs off the server thread at the configured
 interval. `logging.audit.retention-days` controls how long audit rows remain.
 For proxy networks using shared Redis limits, set `redis.required: true` so
-authentication fails closed if Redis becomes unavailable.
+authentication fails closed if Redis becomes unavailable. Optional Redis uses
+local limits during an outage, including at startup, and retries on the first
+operation after a minute. After a deferred reset, shared failed-attempt
+counters keep their original TTL. Redis clears only locks known to predate
+the reset. `/authadmin doctor` distinguishes the two modes and
+reports the active database transport and Argon2 settings after a reload.
+Restart the server to apply changes to these settings.
 
 ## Configuration and deployment
 
-Back up the database before upgrading to 1.4.0. The plugin uses SQLite and PostgreSQL schema V6. The database executor queues up to 64 pending tasks per worker and rejects new work
+Back up the database before upgrading. Schema V7 normalizes existing SQLite timestamps to
+nine fractional digits. Allow time for this migration on large audit tables. SQLite uses
+WAL with synchronous mode NORMAL, so a power loss can discard recently committed changes.
+The database executor queues up to 64 pending tasks per worker and rejects new work
 during overload. Before recording the next password or authenticator failure, the stored account
 counter drops by one per full quiet window (`security.rate-limit.login.per-account.window-seconds`,
 600 seconds by default). Timed locks keep their configured duration.

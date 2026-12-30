@@ -1,5 +1,6 @@
 package io.github.touchfalls.authsecured.infrastructure.database;
 
+import org.sqlite.SQLiteDataSource;
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -40,6 +41,7 @@ public final class DatabaseManager {
                            String sslMode) {
         this.logger = logger;
         this.dbType = dbType.toLowerCase(Locale.ROOT);
+        if (!isPostgres()) poolSize = Math.min(4, poolSize);
         AtomicInteger threadNumber = new AtomicInteger();
         // Not daemon threads: queued writes such as audit records still finish during shutdown.
         int workers = Math.max(2, poolSize);
@@ -62,17 +64,16 @@ public final class DatabaseManager {
             config.setPassword(password);
             config.setDriverClassName("org.postgresql.Driver");
             config.addDataSourceProperty("sslmode", normalizeSslMode(sslMode));
-            config.addDataSourceProperty("cachePrepStmts", "true");
-            config.addDataSourceProperty("prepStmtCacheSize", "250");
-            config.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
         } else {
-            config.setJdbcUrl("jdbc:sqlite:" + sqlitePath);
-            config.setDriverClassName("org.sqlite.JDBC");
+            // Keep the connection and native script executor in the same mod class loader.
+            SQLiteDataSource sqlite = new SQLiteDataSource();
+            sqlite.setUrl("jdbc:sqlite:" + sqlitePath);
+            sqlite.setJournalMode("WAL");
+            sqlite.setBusyTimeout(5000);
+            sqlite.setTransactionMode("IMMEDIATE");
+            sqlite.setSynchronous("NORMAL");
+            config.setDataSource(sqlite);
             config.setConnectionInitSql("PRAGMA foreign_keys = ON");
-            // The pool has several connections: WAL lets readers run beside a writer, and the timeout
-            // makes a second writer wait instead of failing at once with "database is locked".
-            config.addDataSourceProperty("journal_mode", "WAL");
-            config.addDataSourceProperty("busy_timeout", "5000");
             config.setConnectionTestQuery("SELECT 1");
         }
 
@@ -130,7 +131,7 @@ public final class DatabaseManager {
             } else {
                 try (Connection conn = dataSource.getConnection()) {
                     migrateSqlite(conn);
-                    logger.info("SQLite database schema is at version 6.");
+                    logger.info("SQLite database schema is at version 7.");
                 }
             }
         } catch (Exception e) {
@@ -197,7 +198,22 @@ public final class DatabaseManager {
                     }
                 }
                 setSchemaVersion(connection, 6);
-            } else if (version > 6) {
+                version = 6;
+            }
+            if (version == 6) {
+                try (Statement statement = connection.createStatement()) {
+                    normalizeDates(statement, "accounts", "locked_until", "created_at", "updated_at",
+                            "last_login_at", "password_changed_at", "temporary_password_expires_at");
+                    normalizeDates(statement, "sessions", "created_at", "expires_at", "revoked_at");
+                    normalizeDates(statement, "login_attempts", "created_at");
+                    normalizeDates(statement, "security_events", "created_at");
+                    statement.execute("DROP INDEX IF EXISTS idx_accounts_uuid");
+                    statement.execute("DROP INDEX IF EXISTS idx_accounts_username_normalized");
+                    statement.execute("CREATE INDEX IF NOT EXISTS idx_sessions_revoked ON sessions(revoked_at) "
+                            + "WHERE revoked_at IS NOT NULL");
+                }
+                setSchemaVersion(connection, 7);
+            } else if (version > 7) {
                 throw new IllegalStateException("SQLite schema is newer than this AuthSecured version");
             }
             connection.commit();
@@ -206,6 +222,15 @@ public final class DatabaseManager {
             throw exception;
         } finally {
             connection.setAutoCommit(true);
+        }
+    }
+
+    private static void normalizeDates(Statement statement, String table, String... columns) throws SQLException {
+        for (String column : columns) {
+            statement.executeUpdate(("UPDATE %1$s SET %2$s = substr(%2$s,1,19) || '.' || "
+                    + "substr(rtrim(substr(%2$s,21),'Z') || '000000000',1,9) || 'Z' "
+                    + "WHERE length(%2$s) BETWEEN 20 AND 29 AND %2$s LIKE '____-__-__T__:__:__%%Z'")
+                    .formatted(table, column));
         }
     }
 

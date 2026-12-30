@@ -2,8 +2,11 @@ package io.github.touchfalls.authsecured.infrastructure.notification;
 
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import io.github.touchfalls.authsecured.ports.SecurityNotifier;
-import org.json.JSONException;
-import org.json.JSONObject;
+import io.github.touchfalls.authsecured.application.SecurityService;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.error.YAMLException;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -58,6 +61,7 @@ public final class WebhookSecurityNotifier implements SecurityNotifier, AutoClos
     private final long cooldownSeconds;
     private final PlatformLogger logger;
     private final LinkedHashMap<String, Instant> lastNotification = new LinkedHashMap<>();
+    private final java.util.ArrayDeque<Instant> recentAlerts = new java.util.ArrayDeque<>();
     private long lastTest = System.nanoTime() - TEST_INTERVAL_NANOS;
 
     public WebhookSecurityNotifier(boolean failuresEnabled, boolean newAddressEnabled,
@@ -153,6 +157,11 @@ public final class WebhookSecurityNotifier implements SecurityNotifier, AutoClos
         if (previous != null && previous.plusSeconds(cooldownSeconds).isAfter(now)) {
             return false;
         }
+        while (!recentAlerts.isEmpty() && !recentAlerts.getFirst().plusSeconds(10).isAfter(now)) {
+            recentAlerts.removeFirst();
+        }
+        if (recentAlerts.size() >= 10) return false;
+        recentAlerts.addLast(now);
         lastNotification.putLast(key, now);
         if (lastNotification.size() > MAX_COOLDOWN_ENTRIES) lastNotification.pollFirstEntry();
         return true;
@@ -168,7 +177,7 @@ public final class WebhookSecurityNotifier implements SecurityNotifier, AutoClos
     private CompletableFuture<Result> send(Channel channel, String text) {
         try {
             boolean isDiscord = channel == Channel.DISCORD;
-            String body = isDiscord ? new JSONObject().put("content", text).toString()
+            String body = isDiscord ? ("{\"content\":" + SecurityService.quoteJson(text) + "}")
                     : "chat_id=" + encode(telegramChatId) + "&text=" + encode(text);
             HttpRequest request = HttpRequest.newBuilder(destination(channel).endpoint())
                     .timeout(Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS))
@@ -198,8 +207,10 @@ public final class WebhookSecurityNotifier implements SecurityNotifier, AutoClos
 
     private static boolean telegramConfirmed(String body) {
         try {
-            return Boolean.TRUE.equals(new JSONObject(body).opt("ok"));
-        } catch (JSONException exception) {
+            if (body == null || !body.stripLeading().startsWith("{")) return false;
+            Object response = new Yaml(new SafeConstructor(new LoaderOptions())).load(body);
+            return response instanceof java.util.Map<?, ?> fields && Boolean.TRUE.equals(fields.get("ok"));
+        } catch (YAMLException exception) {
             return false;
         }
     }

@@ -39,12 +39,14 @@ public class PlayerCommandListener implements Listener {
             return;
         }
 
-        String message = event.getMessage().trim().toLowerCase();
+        String message = event.getMessage().trim().toLowerCase(Locale.ROOT);
         String command = message.split(" ")[0];
 
         if (!allowedCommands().contains(command)) {
             event.setCancelled(true);
-            player.sendMessage(configManager.getMessage("messages.command-blocked", "&cYou must authenticate before using this command!"));
+            @SuppressWarnings("deprecation")
+            String locale = player.getLocale();
+            player.sendMessage(configManager.getMessageForLocale(locale, "messages.command-blocked", "&cYou must authenticate before using this command!"));
         }
     }
 

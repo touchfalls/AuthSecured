@@ -44,13 +44,14 @@ public class Account {
         this.createdAt = createdAt != null ? createdAt : Instant.now();
         this.updatedAt = updatedAt != null ? updatedAt : Instant.now();
         this.lastLoginAt = lastLoginAt;
-        this.passwordChangedAt = passwordChangedAt != null ? passwordChangedAt : Instant.now();
+        this.passwordChangedAt = passwordChangedAt != null
+                ? passwordChangedAt : Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         this.passwordChangeRequired = passwordChangeRequired;
         this.temporaryPasswordExpiresAt = temporaryPasswordExpiresAt;
     }
 
     public static Account createNew(UUID uuid, String username, String usernameNormalized, String passwordHash) {
-        Instant now = Instant.now();
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         return new Account(null, uuid, username, usernameNormalized, passwordHash,
                 AccountStatus.ACTIVE, 0, null, now, now, null, now);
     }
@@ -71,14 +72,6 @@ public class Account {
         }
     }
 
-    public void recordSuccessfulLogin(Instant currentTime) {
-        this.failedLoginAttempts = 0;
-        this.lockedUntil = null;
-        this.status = AccountStatus.ACTIVE;
-        this.lastLoginAt = currentTime;
-        this.updatedAt = currentTime;
-    }
-
     public void updatePassword(String newPasswordHash, Instant currentTime) {
         this.passwordHash = Objects.requireNonNull(newPasswordHash, "New password hash cannot be null");
         this.passwordChangedAt = currentTime;
@@ -91,8 +84,9 @@ public class Account {
         this.passwordHash = Objects.requireNonNull(passwordHash, "Password hash cannot be null");
         this.passwordChangeRequired = true;
         this.temporaryPasswordExpiresAt = Objects.requireNonNull(expiresAt, "Expiry cannot be null");
-        this.passwordChangedAt = Instant.now();
-        this.updatedAt = Instant.now();
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        this.passwordChangedAt = now;
+        this.updatedAt = now;
     }
 
     public boolean isPasswordChangeRequired() {
@@ -102,13 +96,6 @@ public class Account {
     public boolean isTemporaryPasswordExpired(Instant currentTime) {
         return passwordChangeRequired && temporaryPasswordExpiresAt != null
                 && !currentTime.isBefore(temporaryPasswordExpiresAt);
-    }
-
-    public void unlock() {
-        this.status = AccountStatus.ACTIVE;
-        this.lockedUntil = null;
-        this.failedLoginAttempts = 0;
-        this.updatedAt = Instant.now();
     }
 
     public void lockUntil(Instant until) {
@@ -129,7 +116,6 @@ public class Account {
     public Instant getUpdatedAt() { return updatedAt; }
     public Instant getLastLoginAt() { return lastLoginAt; }
     public Instant getPasswordChangedAt() { return passwordChangedAt; }
-    public boolean isPasswordChangeRequiredFlag() { return passwordChangeRequired; }
     public Instant getTemporaryPasswordExpiresAt() { return temporaryPasswordExpiresAt; }
 
     @Override

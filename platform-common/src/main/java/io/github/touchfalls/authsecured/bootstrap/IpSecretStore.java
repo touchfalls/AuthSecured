@@ -40,15 +40,11 @@ final class IpSecretStore {
                 byte[] random = new byte[32];
                 new SecureRandom().nextBytes(random);
                 String generated = HexFormat.of().formatHex(random);
+                Path temporary = Files.createTempFile(path.getParent(), ".ip-secret-", ".tmp");
                 try {
-                    if (Files.getFileAttributeView(dataFolder.toPath(), PosixFileAttributeView.class) != null) {
-                        Files.createFile(path, PosixFilePermissions.asFileAttribute(
-                                PosixFilePermissions.fromString(OWNER_ONLY)));
-                    } else {
-                        Files.createFile(path);
-                    }
-                    Files.writeString(path, generated + "\n", StandardCharsets.UTF_8,
+                    Files.writeString(temporary, generated + "\n", StandardCharsets.UTF_8,
                             java.nio.file.StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+                    Files.createLink(path, temporary);
                     logger.warning("Generated ip-secret.key in the AuthSecured data directory. Back it up. "
                             + "Changing or losing it invalidates IP-bound sessions and rate-limit "
                             + "identities, and players lose their two-factor setup.");
@@ -56,13 +52,17 @@ final class IpSecretStore {
                     // Another startup created the file. Read its value below.
                 } finally {
                     java.util.Arrays.fill(random, (byte) 0);
+                    Files.deleteIfExists(temporary);
                 }
             }
             if (Files.isSymbolicLink(path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IllegalStateException("ip-secret.key must be a regular file, not a link");
             }
             if (Files.getFileAttributeView(path, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS) != null) {
-                Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(OWNER_ONLY));
+                var permissions = Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS);
+                if (!PosixFilePermissions.fromString(OWNER_ONLY).containsAll(permissions)) {
+                    Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(OWNER_ONLY));
+                }
             } else {
                 File file = path.toFile();
                 if (!file.setReadable(false, false) || !file.setWritable(false, false)

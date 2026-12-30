@@ -56,6 +56,7 @@ public class IpHashService {
      */
     private static String normalizeForHashing(String ipAddress) {
         try {
+            if (!org.bouncycastle.util.IPAddress.isValid(ipAddress)) return ipAddress;
             InetAddress address = InetAddress.getByName(ipAddress);
             if (!(address instanceof Inet6Address)) {
                 // IPv4, including IPv4-mapped IPv6 literals (the JDK unwraps those); canonical
@@ -79,15 +80,5 @@ public class IpHashService {
         } catch (NoSuchAlgorithmException | InvalidKeyException e) {
             throw new IllegalStateException("Failed to derive a key", e);
         }
-    }
-
-    public String hashIpToString(String ipAddress) {
-        byte[] hash = hashIp(ipAddress);
-        if (hash == null) return null;
-        StringBuilder sb = new StringBuilder();
-        for (byte b : hash) {
-            sb.append(String.format("%02x", b));
-        }
-        return sb.toString();
     }
 }

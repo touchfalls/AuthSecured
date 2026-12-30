@@ -5,7 +5,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Timestamp;
 import java.time.Instant;
 
 final class FailedAttempts {
@@ -34,11 +33,11 @@ final class FailedAttempts {
                 if (i > 0) statement.setInt(index++, limit);
             }
             Instant until = now.plusSeconds(lockSeconds);
-            statement.setObject(index++, postgres ? Timestamp.from(until) : until.toString());
-            statement.setObject(index++, postgres ? Timestamp.from(now) : now.toString());
+            statement.setObject(index++, DatabaseTasks.timestamp(postgres, until));
+            statement.setObject(index++, DatabaseTasks.timestamp(postgres, now));
             statement.setLong(index++, now.toEpochMilli());
             statement.setLong(index++, id);
-            statement.setObject(index, postgres ? Timestamp.from(now) : now.toString());
+            statement.setObject(index, DatabaseTasks.timestamp(postgres, now));
             try (ResultSet result = statement.executeQuery()) {
                 return result.next() ? result.getInt(1) : 0;
             }

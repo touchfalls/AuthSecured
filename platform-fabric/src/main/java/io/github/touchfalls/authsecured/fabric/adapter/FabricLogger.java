@@ -25,9 +25,4 @@ public final class FabricLogger implements PlatformLogger {
     public void severe(String message) {
         logger.error(message);
     }
-
-    @Override
-    public void severe(String message, Throwable throwable) {
-        logger.error(message, throwable);
-    }
 }

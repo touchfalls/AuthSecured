@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.4.1] - Unreleased
+
+- Improved password and 2FA command masking and tightened pre-login restrictions on Paper and Fabric.
+- Fixed concurrent 2FA setup, session restoration after registration and temporary password changes, and disconnect handling.
+- Improved SQLite write concurrency, Redis outage handling and EasyAuth imports.
+
+Back up the database before upgrading. Schema version 7 normalizes existing SQLite timestamps and updates indexes. Large audit tables may take longer to migrate.
+
 ## [1.4.0] - 2026-12-28
 
 ### Added

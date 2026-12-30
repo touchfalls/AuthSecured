@@ -63,11 +63,12 @@ def load_token() -> str:
     sys.exit(f"No Modrinth token: set MODRINTH_TOKEN or create {path}")
 
 
-def request(method: str, url: str, token: str = None, body: bytes = None, content_type: str = None):
+def request(method: str, url: str, token: str = None, body: bytes = None, content_type: str = None,
+            *, token_header: str = "Authorization"):
     req = urllib.request.Request(url, data=body, method=method)
     req.add_header("User-Agent", USER_AGENT)
     if token:
-        req.add_header("Authorization", token)
+        req.add_header(token_header, token)
     if content_type:
         req.add_header("Content-Type", content_type)
     try:
@@ -83,10 +84,10 @@ def existing_version_numbers() -> set:
     return {version["version_number"] for version in versions}
 
 
-def multipart(data: dict, file_path: pathlib.Path):
+def multipart(data: dict, file_path: pathlib.Path, field: str = "data"):
     boundary = uuid.uuid4().hex
     parts = [
-        f"--{boundary}\r\nContent-Disposition: form-data; name=\"data\"\r\n"
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n"
         f"Content-Type: application/json\r\n\r\n".encode() + json.dumps(data).encode() + b"\r\n",
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_path.name}\"\r\n"
         f"Content-Type: application/java-archive\r\n\r\n".encode() + file_path.read_bytes() + b"\r\n",

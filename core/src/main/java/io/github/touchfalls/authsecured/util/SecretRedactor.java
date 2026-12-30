@@ -37,6 +37,7 @@ public final class SecretRedactor {
             return command;
         }
 
+        command = command.stripLeading();
         String leadingSlash = command.startsWith("/") ? "/" : "";
         String[] parts = command.substring(leadingSlash.length()).strip().split("\\s+");
         String commandName = unqualified(parts[0]);

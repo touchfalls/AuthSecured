@@ -23,7 +23,6 @@ class ConfigManagerTest {
         @Override public void info(String message) {}
         @Override public void warning(String message) {}
         @Override public void severe(String message) {}
-        @Override public void severe(String message, Throwable throwable) {}
     };
 
     @BeforeEach
@@ -47,6 +46,8 @@ class ConfigManagerTest {
         assertFalse(configManager.getBoolean("notifications.new-address.enabled", true));
         assertEquals(30, configManager.getInt("logging.audit.retention-days", 0));
         assertEquals(3600, configManager.getInt("logging.audit.cleanup-interval-seconds", 0));
+        assertTrue(configManager.getBoolean("auto-detect-language", false));
+        assertTrue(configManager.getLocalizationManager().isAutoDetectLanguage());
 
         List<String> allowedCommands = configManager.getStringList(
                 "restrictions.allowed-commands", List.of("/fallback"));
@@ -136,5 +137,27 @@ class ConfigManagerTest {
                 "logging:\n  audit:\n    retention-days: 0\n");
         assertFalse(configManager.loadConfigurations());
         assertEquals(30, configManager.getInt("logging.audit.retention-days", 0));
+    }
+
+    @Test
+    void autoDetectLanguageCanBeDisabledAndValidated() throws Exception {
+        File configFile = new File(tempFolder, "config.yml");
+        Files.writeString(configFile.toPath(), "language: ru\nauto-detect-language: false\n");
+        assertTrue(configManager.loadConfigurations());
+        assertFalse(configManager.getLocalizationManager().isAutoDetectLanguage());
+
+        Files.writeString(configFile.toPath(), "language: ru\nauto-detect-language: 'yes'\n");
+        assertFalse(configManager.loadConfigurations());
+        assertFalse(configManager.getLocalizationManager().isAutoDetectLanguage());
+    }
+
+    @Test
+    void rejectsNonIntegerPermissionLevels() throws Exception {
+        for (String level : List.of(".nan", ".inf", "0.5", "18446744073709551616")) {
+            Files.writeString(tempFolder.toPath().resolve("config.yml"),
+                    "admin:\n  fabric-permission-levels:\n    unregister: " + level);
+            assertFalse(configManager.loadConfigurations(), level);
+            assertTrue(configManager.getInt("admin.fabric-permission-levels.unregister", 4) > 0);
+        }
     }
 }

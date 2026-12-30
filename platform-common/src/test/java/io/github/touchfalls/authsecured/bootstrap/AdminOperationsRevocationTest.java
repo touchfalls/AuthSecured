@@ -14,10 +14,13 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -45,10 +48,13 @@ class AdminOperationsRevocationTest {
     @Test
     void temporaryPasswordEndsTheAuthenticationOfTheOnlineAccountOwner() {
         UUID owner = UUID.randomUUID();
-        TemporaryPasswordReset reset = new TemporaryPasswordReset(owner, "Temporary12345".toCharArray(),
+        TemporaryPasswordReset reset = new TemporaryPasswordReset(owner, 1L, Instant.now(), "Temporary12345".toCharArray(),
                 Instant.now().plusSeconds(900));
-        when(authService.issueTemporaryPassword(eq("Player"), anyInt(), anyLong(), any()))
-                .thenReturn(CompletableFuture.completedFuture(reset));
+        when(authService.issueTemporaryPassword(eq("Player"), anyInt(), anyLong(), any(), any()))
+                .thenAnswer(call -> {
+                    call.<Consumer<UUID>>getArgument(4).accept(owner);
+                    return CompletableFuture.completedFuture(reset);
+                });
 
         assertSame(reset, operations.issueTemporaryPassword("Player", null).join());
         verify(commandExecutor).revokeAuthentication(eq(owner), eq("messages.admin-password-reset-notice"), anyString());
@@ -56,7 +62,7 @@ class AdminOperationsRevocationTest {
 
     @Test
     void unknownAccountForTemporaryPasswordRevokesNothing() {
-        when(authService.issueTemporaryPassword(eq("Nobody"), anyInt(), anyLong(), any()))
+        when(authService.issueTemporaryPassword(eq("Nobody"), anyInt(), anyLong(), any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(null));
 
         assertNull(operations.issueTemporaryPassword("Nobody", null).join());
@@ -66,8 +72,11 @@ class AdminOperationsRevocationTest {
     @Test
     void unregisterEndsTheAuthenticationOfTheDeletedAccountOwner() {
         UUID owner = UUID.randomUUID();
-        when(authService.unregisterAccount("Player", null))
-                .thenReturn(CompletableFuture.completedFuture(Optional.of(owner)));
+        when(authService.unregisterAccount(eq("Player"), any(), any()))
+                .thenAnswer(call -> {
+                    call.<Consumer<UUID>>getArgument(2).accept(owner);
+                    return CompletableFuture.completedFuture(Optional.of(owner));
+                });
 
         assertTrue(operations.unregister("Player", null).join());
         verify(commandExecutor).revokeAuthentication(eq(owner), eq("messages.admin-unregistered-notice"), anyString());
@@ -75,10 +84,60 @@ class AdminOperationsRevocationTest {
 
     @Test
     void unregisterOfAnUnknownAccountRevokesNothing() {
-        when(authService.unregisterAccount("Nobody", null))
+        when(authService.unregisterAccount(eq("Nobody"), any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(Optional.empty()));
 
         assertFalse(operations.unregister("Nobody", null).join());
+        verify(commandExecutor, never()).revokeAuthentication(any(), any(), any());
+    }
+
+    @Test
+    void temporaryPasswordRevokesImmediatelyWhilePostCommitWorkIsPendingOrFails() {
+        UUID owner = UUID.randomUUID();
+        CompletableFuture<TemporaryPasswordReset> pending = new CompletableFuture<>();
+        when(authService.issueTemporaryPassword(eq("Player"), anyInt(), anyLong(), any(), any()))
+                .thenAnswer(call -> {
+                    call.<Consumer<UUID>>getArgument(4).accept(owner);
+                    return pending;
+                });
+
+        CompletableFuture<TemporaryPasswordReset> result = operations.issueTemporaryPassword("Player", null);
+
+        assertFalse(result.isDone());
+        verify(commandExecutor).revokeAuthentication(eq(owner), eq("messages.admin-password-reset-notice"), anyString());
+        pending.completeExceptionally(new IllegalStateException("post-commit failure"));
+        assertTrue(result.isCompletedExceptionally());
+        verifyNoMoreInteractions(commandExecutor);
+    }
+
+    @Test
+    void unregisterRevokesImmediatelyWhilePostCommitWorkIsPendingOrFails() {
+        UUID owner = UUID.randomUUID();
+        CompletableFuture<Optional<UUID>> pending = new CompletableFuture<>();
+        when(authService.unregisterAccount(eq("Player"), any(), any()))
+                .thenAnswer(call -> {
+                    call.<Consumer<UUID>>getArgument(2).accept(owner);
+                    return pending;
+                });
+
+        CompletableFuture<Boolean> result = operations.unregister("Player", null);
+
+        assertFalse(result.isDone());
+        verify(commandExecutor).revokeAuthentication(eq(owner), eq("messages.admin-unregistered-notice"), anyString());
+        pending.completeExceptionally(new IllegalStateException("post-commit failure"));
+        assertTrue(result.isCompletedExceptionally());
+        verifyNoMoreInteractions(commandExecutor);
+    }
+
+    @Test
+    void databaseFailureOrRollbackNeverRevokesAuthentication() {
+        when(authService.issueTemporaryPassword(eq("Player"), anyInt(), anyLong(), any(), any()))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("db rollback")));
+        when(authService.unregisterAccount(eq("Player"), any(), any()))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("db rollback")));
+
+        assertThrows(CompletionException.class, () -> operations.issueTemporaryPassword("Player", null).join());
+        assertThrows(CompletionException.class, () -> operations.unregister("Player", null).join());
         verify(commandExecutor, never()).revokeAuthentication(any(), any(), any());
     }
 }

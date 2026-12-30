@@ -27,13 +27,13 @@ commands:
     usage: /authstatus
   2fa:
     description: Set up or use two-factor authentication.
-    usage: /2fa <code|enable|confirm <code>|disable <code>|status>
+    usage: /2fa <code|enable|confirm <code>|disable <code>|regenerate <code>|status>
   sessions:
     description: Show or end your saved login sessions.
     usage: /sessions [revoke]
   authadmin:
     description: Admin authentication operations.
-    usage: /authadmin <status|doctor|notifications|reload|session|audit|unlock|unregister|resetpassword|import>
+    usage: /authadmin <status|info|doctor|notifications|reload|session|audit|unlock|unregister|resetpassword|import>
 
 permissions:
   authsecured.admin:
@@ -41,6 +41,7 @@ permissions:
     default: op
     children:
       authsecured.admin.status: true
+      authsecured.admin.info: true
       authsecured.admin.doctor: true
       authsecured.admin.notifications: true
       authsecured.admin.reload: true
@@ -52,6 +53,9 @@ permissions:
       authsecured.admin.import: true
   authsecured.admin.status:
     description: View runtime status.
+    default: op
+  authsecured.admin.info:
+    description: View account details for a player.
     default: op
   authsecured.admin.doctor:
     description: Run configuration and dependency diagnostics.

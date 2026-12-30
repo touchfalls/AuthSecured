@@ -27,7 +27,7 @@ public final class ConfigManager {
     public ConfigManager(File dataFolder, PlatformLogger logger) {
         this.dataFolder = dataFolder;
         this.logger = logger;
-        this.localizationManager = new LocalizationManager(dataFolder, "en", logger);
+        this.localizationManager = new LocalizationManager(dataFolder, logger);
     }
 
     public boolean loadConfigurations() {
@@ -52,12 +52,20 @@ public final class ConfigManager {
             }
 
             validate(loadedValues);
-            if (!notificationSectionPresent) migrateNotificationSettings(configFile, loadedValues, yaml);
+            if (!notificationSectionPresent) {
+                try {
+                    migrateNotificationSettings(configFile, loadedValues, yaml);
+                } catch (java.io.IOException | java.nio.file.ReadOnlyFileSystemException e) {
+                    logger.warning("Cannot update config.yml. Using notification defaults in memory.");
+                }
+            }
 
             // Publish a complete, immutable snapshot so event threads never see a
             // partially reloaded configuration.
             configValues = Collections.unmodifiableMap(new LinkedHashMap<>(loadedValues));
-            localizationManager.init(valueAsString(loadedValues, "language", "en"));
+            localizationManager.init(
+                    valueAsString(loadedValues, "language", "en"),
+                    valueAsBoolean(loadedValues, "auto-detect-language", true));
             return true;
         } catch (Exception e) {
             logger.severe("Failed to load config.yml; keeping the last valid configuration. "
@@ -99,10 +107,11 @@ public final class ConfigManager {
         validateInteger(values, "security.registration.max-accounts-per-ip", 1, 1_000);
         validateInteger(values, "security.registration.max-attempts-per-hour", 1, 100_000);
         validateInteger(values, "redis.port", 1, 65_535);
-        for (String operation : List.of("status", "doctor", "notifications", "reload", "session", "audit",
+        for (String operation : List.of("status", "info", "doctor", "notifications", "reload", "session", "audit",
                 "unlock", "unregister", "resetpassword", "import")) {
             validateInteger(values, "admin.fabric-permission-levels." + operation, 0, 4);
         }
+        validateBoolean(values, "auto-detect-language");
         validateBoolean(values, "notifications.login-failures.enabled");
         validateBoolean(values, "notifications.new-address.enabled");
         validateBoolean(values, "notifications.discord.enabled");
@@ -144,7 +153,7 @@ public final class ConfigManager {
         }
     }
 
-    private void migrateNotificationSettings(File configFile, Map<String, Object> values, Yaml yaml) throws Exception {
+    private void migrateNotificationSettings(File configFile, Map<String, Object> values, Yaml yaml) throws java.io.IOException {
         String block = "\n\n# Security alerts. Passwords and raw IP addresses are never sent.\n"
                 + "notifications:\n"
                 + "  login-failures:\n"
@@ -196,8 +205,8 @@ public final class ConfigManager {
 
     private static void validateInteger(Map<String, Object> values, String path, int minimum, int maximum) {
         Object value = values.get(path);
-        if (value != null && (!(value instanceof Number number)
-                || number.longValue() < minimum || number.longValue() > maximum)) {
+        if (value != null && (!(value instanceof Integer || value instanceof Long)
+                || ((Number) value).longValue() < minimum || ((Number) value).longValue() > maximum)) {
             throw new IllegalArgumentException("invalid integer value");
         }
     }
@@ -224,6 +233,11 @@ public final class ConfigManager {
     private static int valueAsInt(Map<String, Object> values, String path, int fallback) {
         Object value = values.get(path);
         return value instanceof Number number ? number.intValue() : fallback;
+    }
+
+    private static boolean valueAsBoolean(Map<String, Object> values, String path, boolean fallback) {
+        Object value = values.get(path);
+        return value instanceof Boolean flag ? flag : fallback;
     }
 
     private void saveDefaultIfNotExists(File targetFile, String resourceName) {
@@ -305,6 +319,15 @@ public final class ConfigManager {
 
     public String getMessage(String path, String defaultValue, Map<String, String> placeholders) {
         return localizationManager.getMessage(path, defaultValue, placeholders);
+    }
+
+    public String getMessageForLocale(String clientLocale, String path, String defaultValue) {
+        return localizationManager.getMessageForLocale(clientLocale, path, defaultValue);
+    }
+
+    public String getMessageForLocale(String clientLocale, String path, String defaultValue,
+                                      Map<String, String> placeholders) {
+        return localizationManager.getMessageForLocale(clientLocale, path, defaultValue, placeholders);
     }
 
     public LocalizationManager getLocalizationManager() {

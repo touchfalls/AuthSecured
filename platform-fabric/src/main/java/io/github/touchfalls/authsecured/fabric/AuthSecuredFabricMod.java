@@ -1,7 +1,9 @@
 package io.github.touchfalls.authsecured.fabric;
 
+import io.github.touchfalls.authsecured.logging.SensitiveCommandLogFilter;
+import java.util.Set;
+import com.mojang.brigadier.tree.RootCommandNode;
 import io.github.touchfalls.authsecured.bootstrap.DependencyContainer;
-import io.github.touchfalls.authsecured.domain.auth.AuthResult;
 import io.github.touchfalls.authsecured.bootstrap.MaintenanceService;
 import io.github.touchfalls.authsecured.fabric.adapter.FabricAuthPlatform;
 import io.github.touchfalls.authsecured.fabric.adapter.FabricLogger;
@@ -39,14 +41,17 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
     private final Map<UUID, String> playerAddresses = new ConcurrentHashMap<>();
     private final Map<UUID, UUID> connectionIds = new ConcurrentHashMap<>();
     private FabricAuthPlatform platform;
-    private DependencyContainer container;
+    private volatile DependencyContainer container;
+    private SensitiveCommandLogFilter logFilter;
+    private volatile Set<String> unavailableAliases = Set.of();
     private volatile boolean initialized;
     private int timeoutTickCounter;
 
     @Override
     public void onInitializeServer() {
         instance = this;
-        this.platform = new FabricAuthPlatform(new FabricLogger(LOGGER), restrictionAdapter);
+        this.platform = new FabricAuthPlatform(new FabricLogger(LOGGER), restrictionAdapter,
+                net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir().resolve("authsecured"));
         this.platform.setAddressSource(playerAddresses::values);
         this.restrictionAdapter.setCommandListRefresher(this::refreshCommands);
 
@@ -62,6 +67,7 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
         ServerLifecycleEvents.SERVER_STARTING.register(server -> {
             platform.setServer(server);
             try {
+                logFilter = SensitiveCommandLogFilter.install();
                 this.container = new DependencyContainer(platform);
                 this.container.init();
                 this.initialized = true;
@@ -81,14 +87,19 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
             }
         });
 
-        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> {
             initialized = false;
-            if (container != null) {
-                container.close();
-                container = null;
+            var current = container;
+            container = null;
+            try {
+                if (current != null) current.close();
+            } finally {
+                if (logFilter != null) logFilter.close();
+                logFilter = null;
+                platform.setServer(null);
+                playerAddresses.clear();
+                connectionIds.clear();
             }
-            playerAddresses.clear();
-            connectionIds.clear();
             LOGGER.info("AuthSecured Fabric adapter stopped.");
         });
     }
@@ -103,55 +114,30 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
             if (address == null) playerAddresses.remove(uuid);
             else playerAddresses.put(uuid, address);
             restrictionAdapter.setPlayerUnauthenticated(uuid, null);
-            if (player.isPassenger() && isRestricted(uuid, "restrictions.freeze-player", true)) {
-                player.stopRiding();
-            }
-
-            if (!initialized) {
-                // No timeout runs without a container, so a frozen player would otherwise stay forever.
-                platform.disconnectPlayer(uuid, message("messages.initialization-failed",
-                        "§cAuthSecured is not initialized."));
+            DependencyContainer current = container;
+            if (!initialized || current == null) {
+                handler.disconnect(Component.literal("§cAuthSecured is not initialized."));
                 return;
             }
 
-            ConfigManager config = container.getConfigManager();
-            container.getAuthenticationTimeoutService().start(uuid);
+            ConfigManager config = current.getConfigManager();
             if (config.getBoolean("auth.online-mode.bypass-password", true)
                     && PremiumIdentity.isVerified(uuid, platform.isOnlineMode(),
                     config.getBoolean("auth.online-mode.trust-proxy-uuid", false))) {
                 restrictionAdapter.setPlayerAuthenticated(uuid);
-                container.getAuthenticationTimeoutService().clear(uuid);
-                player.sendSystemMessage(Component.literal(config.getMessage("messages.auth-bypass",
+                current.getAuthenticationTimeoutService().clear(uuid);
+                player.sendSystemMessage(Component.literal(message(player, "messages.auth-bypass",
                         "§aOnline-mode active: automatically authenticated!")));
                 return;
             }
 
-            byte[] ipHash = container.getIpHashService().hashIp(address);
-            container.getAuthService().restoreSession(uuid, player.getName().getString(), ipHash)
-                    .thenCompose(result -> {
-                        if (result == AuthResult.SUCCESS || result == AuthResult.SUCCESS_NEW_ADDRESS) {
-                            runForCurrentConnection(uuid, connectionId, () -> {
-                                restrictionAdapter.setPlayerAuthenticated(uuid);
-                                container.getAuthenticationTimeoutService().clear(uuid);
-                                platform.sendMessage(uuid, config.getMessage("messages.session-restored",
-                                        "§aSession restored automatically!"));
-                                if (result == AuthResult.SUCCESS_NEW_ADDRESS) {
-                                    platform.sendMessage(uuid, config.getMessage("messages.login-new-address", "§eLogin from a new address."));
-                                }
-                            });
-                            return java.util.concurrent.CompletableFuture.completedFuture(null);
-                        }
-                        return container.getAuthService().isRegistered(uuid).thenAccept(registered ->
-                                runForCurrentConnection(uuid, connectionId, () -> platform.sendMessage(uuid, config.getMessage(
-                                        registered ? "messages.login-prompt" : "messages.register-prompt",
-                                        registered
-                                                ? "§ePlease log in using /login <password>"
-                                                : "§ePlease register using /register <password> <confirmPassword>"))));
-                    })
-                    .exceptionally(throwable -> {
-                        LOGGER.error("Failed to establish authentication state for {}", player.getName().getString(), throwable);
-                        return null;
-                    });
+            if (player.isPassenger() && isRestricted(uuid, "restrictions.freeze-player", true)) {
+                player.stopRiding();
+            }
+            current.getAuthenticationTimeoutService().start(uuid);
+            byte[] ipHash = current.getIpHashService().hashIp(address);
+            current.getCommandExecutor().restoreOnJoin(uuid, player.getName().getString(), ipHash,
+                    task -> runForCurrentConnection(uuid, connectionId, task));
         });
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
@@ -159,6 +145,7 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
             boolean authenticated = restrictionAdapter.isAuthenticated(uuid);
             DependencyContainer currentContainer = container;
             if (currentContainer != null) {
+                currentContainer.getCommandExecutor().clearPendingLogin(uuid);
                 currentContainer.getAuthenticationTimeoutService().clear(uuid);
                 if (initialized && authenticated) {
                     // With session.extend-while-online the session lifetime now starts at disconnect.
@@ -168,6 +155,7 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
                                 return null;
                             });
                 }
+                currentContainer.getSessionService().forget(uuid);
             }
             restrictionAdapter.removePlayer(uuid);
             playerAddresses.remove(uuid);
@@ -197,7 +185,7 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
                             null,
                             "{\"reason\":\"authentication_deadline\"}"
                     );
-                    platform.disconnectPlayer(uuid, container.getConfigManager().getMessage(
+                    platform.disconnectPlayer(uuid, message(uuid,
                             "messages.authentication-timeout-kick",
                             "§cAuthentication time expired. Reconnect and try again."
                     ));
@@ -209,7 +197,7 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
     private void registerRestrictionEvents() {
         ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((message, sender, params) -> {
             if (isRestricted(sender.getUUID(), "restrictions.block-chat", true)) {
-                sender.sendSystemMessage(Component.literal(message("messages.must-auth",
+                sender.sendSystemMessage(Component.literal(message(sender, "messages.must-auth",
                         "§cYou must authenticate before doing this!")));
                 return false;
             }
@@ -262,22 +250,28 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
                 : currentContainer.getConfigManager().getBoolean(configPath, defaultValue);
     }
 
-    public boolean isAllowedCommand(String command) {
-        if (!initialized) {
-            return false;
-        }
-        String normalized = command.startsWith("/") ? command : "/" + command;
-        normalized = normalized.strip().toLowerCase(Locale.ROOT).split("\\s+", 2)[0];
-        return container.getConfigManager().getAllowedCommands()
-                .stream()
-                .map(value -> value.toLowerCase(Locale.ROOT))
-                .anyMatch(normalized::equals);
+    public void setUnavailableAliases(Set<String> aliases) {
+        unavailableAliases = Set.copyOf(aliases);
     }
 
-    /** True when the player has not authenticated and the command is outside the pre-login allow-list. */
+    private static String label(String command) {
+        String name = command.stripLeading().toLowerCase(Locale.ROOT).split("\\s+", 2)[0];
+        return name.startsWith("/") ? name : "/" + name;
+    }
+
     public boolean isCommandBlocked(UUID uuid, String command) {
-        return isRestricted(uuid, "restrictions.block-commands", true)
-                && (command == null || !isAllowedCommand(command));
+        if (restrictionAdapter.isAuthenticated(uuid)) return false;
+        DependencyContainer current = container;
+        if (!initialized || current == null || command == null) return true;
+        String label = label(command);
+        ConfigManager config = current.getConfigManager();
+        return unavailableAliases.contains(label) || (config.getBoolean("restrictions.block-commands", true)
+                && config.getAllowedCommands().stream().noneMatch(label::equalsIgnoreCase));
+    }
+
+    public void filterCommands(UUID uuid, RootCommandNode<?> root) {
+        if (restrictionAdapter.isAuthenticated(uuid)) return;
+        root.getChildren().removeIf(node -> isCommandBlocked(uuid, node.getName()));
     }
 
     /**
@@ -298,7 +292,7 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
     }
 
     static boolean isForeignReplacement(boolean onlineAuthenticated, String onlineAddress, String newAddress) {
-        return onlineAuthenticated && onlineAddress != null && !onlineAddress.equals(newAddress);
+        return onlineAuthenticated && (onlineAddress == null || !onlineAddress.equals(newAddress));
     }
 
     public boolean shouldBlockFlight(UUID uuid) {
@@ -321,9 +315,27 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
                 : fallback;
     }
 
+    public String message(UUID playerUuid, String key, String fallback) {
+        DependencyContainer currentContainer = container;
+        return currentContainer != null
+                ? currentContainer.getConfigManager().getMessageForLocale(
+                        platform.getPlayerLocale(playerUuid), key, fallback)
+                : fallback;
+    }
+
+    public String message(ServerPlayer player, String key, String fallback) {
+        DependencyContainer currentContainer = container;
+        if (currentContainer == null) return fallback;
+        String locale = player != null && player.clientInformation() != null
+                ? player.clientInformation().language() : null;
+        return currentContainer.getConfigManager().getMessageForLocale(locale, key, fallback);
+    }
+
     private void runForCurrentConnection(UUID uuid, UUID connectionId, Runnable task) {
-        platform.runTaskOnMainThread(() -> {
-            if (platform.isPlayerOnline(uuid)
+        MinecraftServer server = platform.getServer();
+        if (server == null) return;
+        ServerTasks.enqueue(server, () -> {
+            if (initialized && platform.isPlayerOnline(uuid)
                     && connectionId.equals(connectionIds.get(uuid))) {
                 task.run();
             }

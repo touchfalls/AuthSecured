@@ -24,7 +24,7 @@ public final class AuthSecuredMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
-        if (mixinClassName.endsWith(".Commands264Mixin")) return parseBoxCommands;
+        if (mixinClassName.endsWith(".Commands264Mixin") || mixinClassName.endsWith(".SuggestionBoxMixin")) return parseBoxCommands;
         if (mixinClassName.endsWith(".CommandsLegacyMixin")) return !parseBoxCommands;
         return true;
     }

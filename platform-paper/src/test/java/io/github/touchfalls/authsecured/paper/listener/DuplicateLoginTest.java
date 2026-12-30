@@ -17,6 +17,6 @@ class DuplicateLoginTest {
         assertTrue(PlayerConnectionListener.isForeignReplacement(true, home, other));
         assertFalse(PlayerConnectionListener.isForeignReplacement(true, home, InetAddress.getByName("192.0.2.1")));
         assertFalse(PlayerConnectionListener.isForeignReplacement(false, home, other));
-        assertFalse(PlayerConnectionListener.isForeignReplacement(true, null, other));
+        assertTrue(PlayerConnectionListener.isForeignReplacement(true, null, other));
     }
 }

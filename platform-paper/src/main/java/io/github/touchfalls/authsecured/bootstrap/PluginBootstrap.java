@@ -1,10 +1,9 @@
 package io.github.touchfalls.authsecured.bootstrap;
 
 import io.github.touchfalls.authsecured.paper.adapter.PaperAuthPlatform;
-import io.github.touchfalls.authsecured.paper.adapter.PaperPlayerRestrictionAdapter;
 import io.github.touchfalls.authsecured.paper.command.*;
 import io.github.touchfalls.authsecured.paper.listener.*;
-import io.github.touchfalls.authsecured.paper.logging.PaperSensitiveCommandLogFilter;
+import io.github.touchfalls.authsecured.logging.SensitiveCommandLogFilter;
 import io.github.touchfalls.authsecured.paper.player.PaperMovementLock;
 import io.github.touchfalls.authsecured.paper.player.PlayerRestrictionManager;
 import io.github.touchfalls.authsecured.paper.scheduler.PaperScheduler;
@@ -23,7 +22,7 @@ public class PluginBootstrap {
     private final JavaPlugin plugin;
     private DependencyContainer container;
     private PlayerRestrictionManager restrictionManager;
-    private PaperSensitiveCommandLogFilter sensitiveCommandLogFilter;
+    private SensitiveCommandLogFilter sensitiveCommandLogFilter;
     private PaperMovementLock movementLock;
     private final PaperScheduler scheduler;
 
@@ -34,10 +33,9 @@ public class PluginBootstrap {
 
     public void enable() {
         try {
-            this.sensitiveCommandLogFilter = PaperSensitiveCommandLogFilter.install();
+            this.sensitiveCommandLogFilter = SensitiveCommandLogFilter.install();
             this.restrictionManager = new PlayerRestrictionManager();
-            PaperPlayerRestrictionAdapter restrictionAdapter = new PaperPlayerRestrictionAdapter(restrictionManager);
-            PaperAuthPlatform platform = new PaperAuthPlatform(plugin, restrictionAdapter, scheduler);
+            PaperAuthPlatform platform = new PaperAuthPlatform(plugin, restrictionManager, scheduler);
 
             this.container = new DependencyContainer(platform);
             this.container.init();
@@ -49,12 +47,13 @@ public class PluginBootstrap {
             });
 
             registerCommands();
-            registerListeners();
+            registerListeners(platform);
             registerAuthenticationTimeoutTask();
             registerMaintenanceTask();
             for (org.bukkit.entity.Player player : Bukkit.getOnlinePlayers()) {
                 // Reload with players online: everyone must authenticate again.
                 scheduler.runOrSchedule(player, () -> {
+                    platform.joined(player);
                     restrictionManager.setPlayerUnauthenticated(player.getUniqueId(), player.getLocation());
                     player.updateCommands();
                 });
@@ -95,19 +94,17 @@ public class PluginBootstrap {
                 movementLock.unlockAll();
             }
         } finally {
-            // The database pool and hash threads must close even if restoring speeds fails.
-            if (container != null) {
-                container.close();
+            try {
+                if (container != null) container.close();
+            } finally {
+                if (sensitiveCommandLogFilter != null) sensitiveCommandLogFilter.close();
+                sensitiveCommandLogFilter = null;
             }
-        }
-        if (sensitiveCommandLogFilter != null) {
-            sensitiveCommandLogFilter.close();
-            sensitiveCommandLogFilter = null;
         }
         plugin.getLogger().info("AuthSecured plugin disabled.");
     }
 
-    private void registerListeners() {
+    private void registerListeners(PaperAuthPlatform platform) {
         PluginManager pm = Bukkit.getPluginManager();
         pm.registerEvents(new PlayerConnectionListener(
                 container.getAuthService(),
@@ -116,7 +113,7 @@ public class PluginBootstrap {
                 container.getIpHashService(),
                 container.getAuthenticationTimeoutService(),
                 plugin,
-                scheduler
+                scheduler, platform, container.getCommandExecutor()
         ), plugin);
 
         pm.registerEvents(new PaperSensitiveCommandListener(plugin, restrictionManager, container.getConfigManager(),
@@ -132,26 +129,16 @@ public class PluginBootstrap {
                 container.getConfigManager()
         ), plugin);
 
-        pm.registerEvents(new PlayerInteractionListener(
-                restrictionManager
-        ), plugin);
+        pm.registerEvents(new PlayerInteractionListener(restrictionManager, container.getConfigManager()), plugin);
     }
 
     @SuppressWarnings("deprecation") // getPluginMeta() is Paper-only; Spigot needs getDescription().
     private void registerCommands() {
-        registerCmd("login", new LoginCommand(container.getCommandExecutor(), container.getConfigManager()));
-        registerCmd("register", new RegisterCommand(container.getCommandExecutor(), container.getConfigManager()));
-        registerCmd("changepassword", new ChangePasswordCommand(container.getCommandExecutor(), container.getConfigManager()));
-        AuthAdminCommand adminCommand = new AuthAdminCommand(container, plugin, scheduler);
-        registerCmd("authadmin", adminCommand);
-        PluginCommand authAdmin = plugin.getCommand("authadmin");
-        if (authAdmin != null) {
-            authAdmin.setTabCompleter(adminCommand);
+        var commands = new PlayerAuthCommand(container.getCommandExecutor(), container.getConfigManager());
+        for (String name : java.util.List.of("login", "register", "changepassword", "logout", "authstatus", "sessions", "2fa")) {
+            registerCmd(name, commands);
         }
-        registerCmd("logout", new LogoutCommand(container.getCommandExecutor(), container.getConfigManager()));
-        registerCmd("authstatus", new AuthStatusCommand(container.getCommandExecutor(), container.getConfigManager()));
-        registerCmd("sessions", new SessionsCommand(container.getCommandExecutor(), container.getConfigManager()));
-        registerCmd("2fa", new TwoFactorCommand(container.getCommandExecutor(), container.getConfigManager()));
+        registerCmd("authadmin", new AuthAdminCommand(container, plugin, scheduler));
         java.util.Map<String, String> declaredLabels = PaperSensitiveCommandListener.declaredPasswordLabels(
                 plugin.getDescription().getCommands());
         // Declared aliases stay password commands even when another plugin registered them first
@@ -185,22 +172,17 @@ public class PluginBootstrap {
                 }
             }
             for (java.util.UUID uuid : container.getAuthenticationTimeoutService().drainExpired(Instant.now())) {
-                if (!restrictionManager.isAuthenticated(uuid) && Bukkit.getPlayer(uuid) != null) {
-                    container.getSecurityService().logSecurityEvent(
-                            null,
+                var player = Bukkit.getPlayer(uuid);
+                if (player == null) continue;
+                scheduler.runOrSchedule(player, () -> {
+                    if (restrictionManager.isAuthenticated(uuid) || Bukkit.getPlayer(uuid) != player) return;
+                    container.getSecurityService().logSecurityEvent(null,
                             io.github.touchfalls.authsecured.domain.security.SecurityEventType.AUTH_TIMEOUT,
-                            null,
-                            "{\"reason\":\"authentication_deadline\"}"
-                    );
-                    org.bukkit.entity.Player player = Bukkit.getPlayer(uuid);
-                    if (player != null) {
-                        String reason = container.getConfigManager().getMessage(
-                                "messages.authentication-timeout-kick",
-                                "&cAuthentication time expired. Reconnect and try again."
-                        );
-                        scheduler.runOrSchedule(player, () -> player.kickPlayer(reason));
-                    }
-                }
+                            null, "{\"reason\":\"authentication_deadline\"}");
+                    player.kickPlayer(container.getConfigManager().getMessageForLocale(player.getLocale(),
+                            "messages.authentication-timeout-kick",
+                            "&cAuthentication time expired. Reconnect and try again."));
+                });
             }
         }, 20L, 20L);
     }
@@ -211,10 +193,11 @@ public class PluginBootstrap {
                 MaintenanceService.POLL_INTERVAL_TICKS, MaintenanceService.POLL_INTERVAL_TICKS);
     }
 
-    private void registerCmd(String name, org.bukkit.command.CommandExecutor executor) {
+    private void registerCmd(String name, org.bukkit.command.TabExecutor executor) {
         PluginCommand cmd = plugin.getCommand(name);
         if (cmd != null) {
             cmd.setExecutor(executor);
+            cmd.setTabCompleter(executor);
         } else {
             plugin.getLogger().warning("Could not register command '/" + name + "': Command missing from plugin.yml");
         }

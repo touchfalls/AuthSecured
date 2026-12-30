@@ -1,7 +1,6 @@
 package io.github.touchfalls.authsecured.paper.adapter;
 
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
-import java.util.logging.Level;
 import java.util.logging.Logger;
 
 public class PaperLogger implements PlatformLogger {
@@ -25,10 +24,5 @@ public class PaperLogger implements PlatformLogger {
     @Override
     public void severe(String message) {
         logger.severe(message);
-    }
-
-    @Override
-    public void severe(String message, Throwable throwable) {
-        logger.log(Level.SEVERE, message, throwable);
     }
 }

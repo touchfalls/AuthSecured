@@ -60,6 +60,11 @@ jobs:
             platform-paper/build/libs/authsecured-paper-*.jar
             platform-fabric/build/libs/authsecured-fabric-*+mc*.jar
           if-no-files-found: error
+      - name: Start the Paper JAR on the latest supported server
+        if: vars.MINECRAFT_EULA == 'true'
+        env:
+          MINECRAFT_EULA: ${{ vars.MINECRAFT_EULA }}
+        run: bash scripts/smoke_paper.sh
       - name: Start the universal Fabric JAR on the latest supported server
         if: vars.MINECRAFT_EULA == 'true'
         env:

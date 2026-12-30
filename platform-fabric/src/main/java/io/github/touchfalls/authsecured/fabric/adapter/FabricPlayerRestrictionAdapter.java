@@ -4,6 +4,7 @@ import io.github.touchfalls.authsecured.domain.auth.AuthState;
 import io.github.touchfalls.authsecured.ports.PlayerRestrictionAdapter;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -50,6 +51,11 @@ public final class FabricPlayerRestrictionAdapter implements PlayerRestrictionAd
     @Override
     public AuthState getAuthState(UUID playerUuid) {
         return playerStates.getOrDefault(playerUuid, AuthState.AUTH_REQUIRED);
+    }
+
+    @Override
+    public Optional<AuthState> findOnlineAuthState(UUID playerUuid) {
+        return Optional.ofNullable(playerStates.get(playerUuid));
     }
 
     @Override

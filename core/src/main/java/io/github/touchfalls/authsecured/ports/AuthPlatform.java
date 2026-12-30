@@ -25,6 +25,11 @@ public interface AuthPlatform {
     default void runTaskForPlayer(UUID playerUuid, Runnable task) {
         runTaskOnMainThread(task);
     }
+
+    /** Like {@link #runTaskForPlayer(UUID, Runnable)}, running {@code onDropped} if the player leaves before {@code task} runs. */
+    default void runTaskForPlayer(UUID playerUuid, Runnable task, Runnable onDropped) {
+        runTaskForPlayer(playerUuid, task);
+    }
     boolean isOnlineMode();
 
     /** Remote IP addresses (as text) of the players that are online now; empty when unknown. */
@@ -33,6 +38,11 @@ public interface AuthPlatform {
     }
 
     boolean isPlayerOnline(UUID playerUuid);
+
+    /** Minecraft client locale of an online player (for example {@code "ru_ru"}), or null if unavailable. */
+    default String getPlayerLocale(UUID playerUuid) {
+        return null;
+    }
 
     /**
      * Opaque identity of the player's current connection, distinct even when a

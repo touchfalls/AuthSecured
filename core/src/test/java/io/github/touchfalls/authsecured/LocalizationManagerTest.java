@@ -35,7 +35,6 @@ class LocalizationManagerTest {
         @Override public void info(String message) {}
         @Override public void warning(String message) {}
         @Override public void severe(String message) {}
-        @Override public void severe(String message, Throwable throwable) {}
     };
 
     @BeforeEach
@@ -103,6 +102,54 @@ class LocalizationManagerTest {
     }
 
     @Test
+    void autoDetectsPlayerClientLocaleWithServerAndEnglishFallbacks() throws Exception {
+        localizationManager.init("en", true);
+
+        assertTrue(localizationManager.getMessageForLocale("ru_ru", "messages.login-success").contains("успешно"));
+        assertTrue(localizationManager.getMessageForLocale("es_MX", "messages.login-success").contains("exitoso"));
+        assertTrue(localizationManager.getMessageForLocale("fr-CA", "messages.login-success").contains("réussie"));
+        assertTrue(localizationManager.getMessageForLocale("it_it", "messages.login-success").contains("successo"));
+        assertTrue(localizationManager.getMessageForLocale("en_gb", "messages.login-success").contains("Successfully"));
+        // Unsupported client language falls back to server language.
+        assertTrue(localizationManager.getMessageForLocale("de_de", "messages.login-success").contains("Successfully"));
+        // Console / missing locale uses server language.
+        assertTrue(localizationManager.getMessageForLocale(null, "messages.login-success").contains("Successfully"));
+
+        // Server default = ru, unsupported client (de_de) gets ru.
+        localizationManager.init("ru", true);
+        assertTrue(localizationManager.getMessageForLocale("de_de", "messages.login-success").contains("успешно"));
+        assertTrue(localizationManager.getMessageForLocale("fr_fr", "messages.login-success").contains("réussie"));
+
+        // Missing key in client language falls back to server language, then English.
+        File frenchFile = new File(tempFolder, "lang/messages_fr.yml");
+        Files.writeString(frenchFile.toPath(), "messages:\n  custom-only-en: ''\n");
+        File russianFile = new File(tempFolder, "lang/messages_ru.yml");
+        Files.writeString(russianFile.toPath(), "messages:\n  server-custom: '&eСерверная строка'\n");
+        File englishFile = new File(tempFolder, "lang/messages_en.yml");
+        Files.writeString(englishFile.toPath(), "messages:\n  english-custom: '&eEnglish fallback'\n");
+        localizationManager.init("ru", true);
+        assertTrue(localizationManager.getMessageForLocale("fr_fr", "messages.server-custom").contains("Серверная строка"));
+        assertTrue(localizationManager.getMessageForLocale("fr_fr", "messages.english-custom").contains("English fallback"));
+
+        // Disabling auto-detect forces server language for every client locale.
+        localizationManager.init("ru", false);
+        assertFalse(localizationManager.isAutoDetectLanguage());
+        assertEquals("ru", localizationManager.resolveLanguage("en_us"));
+        assertTrue(localizationManager.getMessageForLocale("en_us", "messages.login-success").contains("успешно"));
+    }
+
+    @Test
+    void formatsDurationsInTheRequestedLocale() {
+        localizationManager.init("en", true);
+        assertEquals("45s", localizationManager.formatDuration("en_us", 45));
+        assertEquals("12m 5s", localizationManager.formatDuration("en_us", 725));
+        assertEquals("2h 30m", localizationManager.formatDuration("en_us", 9_000));
+        assertEquals("1d 3h", localizationManager.formatDuration("en_us", 97_200));
+        assertEquals("12м 5с", localizationManager.formatDuration("ru_ru", 725));
+        assertEquals("1д 3ч", localizationManager.formatDuration("ru_ru", 97_200));
+    }
+
+    @Test
     void twoFactorSetupLinkPreservesQueryParametersInEveryLanguage() {
         String uri = "otpauth://totp/AuthSecured:Steve?secret=ABC&issuer=AuthSecured&algorithm=SHA1&digits=6&period=30";
         for (String language : BUNDLED_LANGUAGES) {
@@ -130,6 +177,19 @@ class LocalizationManagerTest {
                 .contains("Старый пользовательский перевод"));
         assertTrue(localizationManager.getMessage("messages.auth-status-authenticated", "Default")
                 .contains("вы авторизованы"));
+    }
+
+    @Test
+    void nonStringYamlValueFallsBackToBundledTranslation() throws Exception {
+        File russianFile = new File(tempFolder, "lang/messages_ru.yml");
+        // In YAML 1.1 (SnakeYAML), unquoted 'no' parses as Boolean.FALSE and 123 as Integer.
+        Files.writeString(russianFile.toPath(),
+                "messages:\n  admin-info-lock-none: no\n  login-success: 123\n");
+
+        localizationManager.init("ru", true);
+
+        assertEquals("нет", localizationManager.getMessageForLocale("ru_ru", "messages.admin-info-lock-none"));
+        assertTrue(localizationManager.getMessageForLocale("ru_ru", "messages.login-success").contains("успешно"));
     }
 
     @Test

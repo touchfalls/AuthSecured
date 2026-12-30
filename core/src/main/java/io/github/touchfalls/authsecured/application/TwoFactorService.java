@@ -1,6 +1,7 @@
 package io.github.touchfalls.authsecured.application;
 
 import io.github.touchfalls.authsecured.domain.account.Account;
+import io.github.touchfalls.authsecured.domain.session.Session;
 import io.github.touchfalls.authsecured.domain.security.SecurityEventType;
 import io.github.touchfalls.authsecured.infrastructure.security.TotpService;
 import io.github.touchfalls.authsecured.ports.AccountRepository;
@@ -21,14 +22,38 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class TwoFactorService {
 
+    public static final int LOW_BACKUP_CODES_THRESHOLD = 2;
+
     public enum Status {
         OK, ALREADY_ENABLED, NOT_ENABLED, NO_PENDING, INVALID_CODE, RATE_LIMITED, ACCOUNT_LOCKED, ERROR
     }
 
-    /** {@code uri} and {@code secret} are set after a setup starts, {@code backupCodes} once it is confirmed. */
-    public record Outcome(Status status, boolean newAddress, String uri, String secret, List<String> backupCodes) {
+    public record StatusInfo(boolean enabled, int backupCodesRemaining) { }
+
+    /**
+     * {@code uri} and {@code secret} are set after a setup starts, {@code backupCodes} once it is confirmed
+     * or regenerated, {@code remainingBackupCodes} is non-negative when a backup code was consumed during login,
+     * and {@code previousFailedAttempts} holds failures recorded before this login cleared them.
+     */
+    public record Outcome(Status status, boolean newAddress, String uri, String secret,
+                          List<String> backupCodes, int remainingBackupCodes, int previousFailedAttempts,
+                          Session session) {
+        public Outcome(Status status, boolean newAddress, String uri, String secret, List<String> backupCodes,
+                       int remainingBackupCodes, int previousFailedAttempts) {
+            this(status, newAddress, uri, secret, backupCodes, remainingBackupCodes, previousFailedAttempts, null);
+        }
+
+        public Outcome(Status status, boolean newAddress, String uri, String secret, List<String> backupCodes) {
+            this(status, newAddress, uri, secret, backupCodes, -1, 0);
+        }
+
+        public Outcome(Status status, boolean newAddress, String uri, String secret,
+                       List<String> backupCodes, int remainingBackupCodes) {
+            this(status, newAddress, uri, secret, backupCodes, remainingBackupCodes, 0);
+        }
+
         static Outcome of(Status status) {
-            return new Outcome(status, false, null, null, List.of());
+            return new Outcome(status, false, null, null, List.of(), -1, 0);
         }
     }
 
@@ -54,83 +79,152 @@ public class TwoFactorService {
     }
 
     public CompletableFuture<Boolean> isEnabled(UUID playerUuid) {
+        return getStatus(playerUuid).thenApply(StatusInfo::enabled);
+    }
+
+    public CompletableFuture<StatusInfo> getStatus(UUID playerUuid) {
         return accountRepository.findByUuid(playerUuid).thenCompose(account -> account.isEmpty()
-                ? CompletableFuture.completedFuture(false)
-                : totpRepository.find(account.get().getId())
-                        .thenApply(state -> state.map(TotpRepository.State::enabled).orElse(false)));
+                ? CompletableFuture.completedFuture(new StatusInfo(false, 0))
+                : getStatusByAccountId(account.get().getId()));
+    }
+
+    public CompletableFuture<StatusInfo> getStatusByAccountId(Long accountId) {
+        return totpRepository.find(accountId).thenApply(opt -> opt
+                .filter(TotpRepository.State::enabled)
+                .map(state -> new StatusInfo(true, state.backupCodeHashes().size()))
+                .orElseGet(() -> new StatusInfo(false, 0)));
     }
 
     /** Starts a setup: a new secret is stored but stays off until {@link #confirmSetup} sees a valid code. */
     public CompletableFuture<Outcome> beginSetup(UUID playerUuid) {
-        return accountRepository.findByUuid(playerUuid).thenCompose(optional -> {
+        return beginSetup(playerUuid, null);
+    }
+
+    public CompletableFuture<Outcome> beginSetup(UUID playerUuid, Instant expectedPasswordChangedAt) {
+        return exclusive(playerUuid, () -> accountRepository.findByUuid(playerUuid).thenCompose(optional -> {
             if (optional.isEmpty()) return done(Status.ERROR);
             Account account = optional.get();
+            if (account.isLocked(Instant.now())) return done(Status.ACCOUNT_LOCKED);
+            if (isStaleOrRestricted(account, expectedPasswordChangedAt)) return done(Status.ERROR);
+            Instant passwordChangedAt = account.getPasswordChangedAt();
             return totpRepository.find(account.getId()).thenCompose(state -> {
                 if (state.isPresent() && state.get().enabled()) return done(Status.ALREADY_ENABLED);
+                byte[] expectedPrevious = state.map(TotpRepository.State::encryptedSecret).orElse(null);
                 byte[] secret = totpService.newSecret();
                 String uri = totpService.otpauthUri(ISSUER, account.getUsername(), secret);
                 String base32 = TotpService.toBase32(secret);
                 byte[] encrypted = totpService.encrypt(secret);
                 Arrays.fill(secret, (byte) 0);
-                return totpRepository.savePending(account.getId(), encrypted)
-                        .thenApply(v -> new Outcome(Status.OK, false, uri, base32, List.of()));
+                return totpRepository.savePending(account.getId(), expectedPrevious, encrypted, passwordChangedAt)
+                        .thenCompose(saved -> saved
+                                ? CompletableFuture.completedFuture(new Outcome(Status.OK, false, uri, base32, List.of()))
+                                : getStatusByAccountId(account.getId()).thenApply(current ->
+                                        Outcome.of(current.enabled() ? Status.ALREADY_ENABLED : Status.ERROR)));
             });
-        });
+        }));
     }
 
     public CompletableFuture<Outcome> confirmSetup(UUID playerUuid, String code, byte[] ipHash) {
+        return confirmSetup(playerUuid, code, ipHash, null);
+    }
+
+    public CompletableFuture<Outcome> confirmSetup(UUID playerUuid, String code, byte[] ipHash,
+                                                   Instant expectedPasswordChangedAt) {
         return withAccount(playerUuid, ipHash, (account, state) -> {
+            if (isStaleOrRestricted(account, expectedPasswordChangedAt)) return done(Status.ERROR);
             if (state == null) return done(Status.NO_PENDING);
             if (state.enabled()) return done(Status.ALREADY_ENABLED);
-            byte[] secret = totpService.decrypt(state.encryptedSecret());
-            long step;
-            try {
-                step = totpService.matchingStep(secret, code, System.currentTimeMillis(), 0);
-            } finally {
-                Arrays.fill(secret, (byte) 0);
-            }
+            long step = matchingTotpStep(state.encryptedSecret(), code, 0);
             if (step < 0) return recordFailure(account, ipHash);
             List<String> codes = totpService.newBackupCodes();
             List<String> hashes = codes.stream().map(totpService::hashBackupCode).toList();
-            return totpRepository.enable(account.getId(), step, hashes).thenCompose(enabled -> {
-                if (!enabled) return done(Status.NO_PENDING);
-                return securityService.logSecurityEvent(account.getId(), SecurityEventType.TWO_FACTOR_ENABLED, ipHash, "{}")
-                        .thenApply(v -> new Outcome(Status.OK, false, null, null, codes));
+            return totpRepository.enable(account.getId(), state.encryptedSecret(), account.getPasswordChangedAt(), step, hashes)
+                    .thenCompose(enabled -> {
+                        if (!enabled) return done(Status.NO_PENDING);
+                        return securityService.logSecurityEvent(account.getId(), SecurityEventType.TWO_FACTOR_ENABLED, ipHash, "{}")
+                                .thenApply(v -> new Outcome(Status.OK, false, null, null, codes));
+                    });
+        });
+    }
+
+    /** Replaces all backup codes after confirming with a current code from the authenticator app (not a backup code). */
+    public CompletableFuture<Outcome> regenerateBackupCodes(UUID playerUuid, String code, byte[] ipHash) {
+        return regenerateBackupCodes(playerUuid, code, ipHash, null);
+    }
+
+    public CompletableFuture<Outcome> regenerateBackupCodes(UUID playerUuid, String code, byte[] ipHash,
+                                                            Instant expectedPasswordChangedAt) {
+        return withAccount(playerUuid, ipHash, (account, state) -> {
+            if (isStaleOrRestricted(account, expectedPasswordChangedAt)) return done(Status.ERROR);
+            if (state == null || !state.enabled()) return done(Status.NOT_ENABLED);
+            long step = matchingTotpStep(state.encryptedSecret(), code, state.lastStep());
+            if (step < 0) return recordFailure(account, ipHash);
+            List<String> codes = totpService.newBackupCodes();
+            List<String> hashes = codes.stream().map(totpService::hashBackupCode).toList();
+            return totpRepository.replaceBackupCodes(account.getId(), state.encryptedSecret(),
+                    account.getPasswordChangedAt(), step, hashes).thenCompose(replaced -> {
+                if (!replaced) return classifyCasMiss(playerUuid, account, state, ipHash, Status.ERROR);
+                return securityService.logSecurityEvent(
+                                account.getId(), SecurityEventType.TWO_FACTOR_BACKUP_CODES_REGENERATED, ipHash, "{}")
+                        .thenApply(v -> new Outcome(Status.OK, false, null, null, codes, codes.size()));
             });
         });
     }
 
     /** Turns the authenticator off; a current code or a backup code is required. */
     public CompletableFuture<Outcome> disable(UUID playerUuid, String code, byte[] ipHash) {
+        return disable(playerUuid, code, ipHash, null);
+    }
+
+    public CompletableFuture<Outcome> disable(UUID playerUuid, String code, byte[] ipHash,
+                                              Instant expectedPasswordChangedAt) {
         return withAccount(playerUuid, ipHash, (account, state) -> {
+            if (isStaleOrRestricted(account, expectedPasswordChangedAt)) return done(Status.ERROR);
             if (state == null || !state.enabled()) return done(Status.NOT_ENABLED);
-            return checkCode(account, state, code).thenCompose(valid -> {
-                if (!valid) return recordFailure(account, ipHash);
-                return totpRepository.disable(account.getId())
-                        .thenCompose(v -> securityService.logSecurityEvent(
-                                account.getId(), SecurityEventType.TWO_FACTOR_DISABLED, ipHash, "{}"))
-                        .thenApply(v -> Outcome.of(Status.OK));
+            return checkCode(account, state, code).thenCompose(check -> {
+                if (!check.valid()) {
+                    return check.casMissed()
+                            ? classifyCasMiss(playerUuid, account, state, ipHash, Status.ERROR)
+                            : recordFailure(account, ipHash);
+                }
+                return totpRepository.disable(account.getId(), state.encryptedSecret(), account.getPasswordChangedAt())
+                        .thenCompose(changed -> changed ? securityService.logSecurityEvent(
+                                account.getId(), SecurityEventType.TWO_FACTOR_DISABLED, ipHash, "{}")
+                                .thenApply(v -> Outcome.of(Status.OK)) : done(Status.NOT_ENABLED));
             });
         });
     }
 
-    /**
-     * Account recovery: an administrator issued a temporary password, which can be used without a code, so the
-     * authenticator is switched off along with the old password. The player can set it up again afterwards.
-     */
-    public CompletableFuture<Void> resetForRecovery(Long accountId) {
-        return totpRepository.disable(accountId).thenCompose(v -> securityService.logSecurityEvent(
-                accountId, SecurityEventType.TWO_FACTOR_DISABLED, null, "{\"reason\":\"administrator_reset\"}"));
+    private static boolean isStaleOrRestricted(Account account, Instant expectedPasswordChangedAt) {
+        return account.isPasswordChangeRequired()
+                || (expectedPasswordChangedAt != null && !expectedPasswordChangedAt.equals(account.getPasswordChangedAt()));
     }
 
     /** The second step of login: on a valid code the login completes exactly as after a password. */
-    public CompletableFuture<Outcome> verifyLogin(UUID playerUuid, String code, byte[] ipHash) {
+    public CompletableFuture<Outcome> verifyLogin(UUID playerUuid, String code, byte[] ipHash, Instant passwordChangedAt) {
+        Object operationGeneration = loginService.currentOperationGeneration(playerUuid);
         return withAccount(playerUuid, ipHash, (account, state) -> {
+            if (!account.getPasswordChangedAt().equals(passwordChangedAt)) return done(Status.NO_PENDING);
             if (state == null || !state.enabled()) return done(Status.NOT_ENABLED);
-            return checkCode(account, state, code).thenCompose(valid -> {
-                if (!valid) return recordFailure(account, ipHash);
-                return loginService.completeLogin(account, playerUuid, account.getUsernameNormalized(), ipHash)
-                        .thenApply(newAddress -> new Outcome(Status.OK, newAddress, null, null, List.of()));
+            return checkCode(account, state, code).thenCompose(check -> {
+                if (!check.valid()) {
+                    return check.casMissed()
+                            ? classifyCasMiss(playerUuid, account, state, ipHash, Status.NO_PENDING)
+                            : recordFailure(account, ipHash);
+                }
+                int remaining = check.usedBackupCode() ? Math.max(0, state.backupCodeHashes().size() - 1) : -1;
+                int previousFailures = Math.max(0, account.getFailedLoginAttempts());
+                CompletableFuture<LoginService.LoginOutcome> completed = operationGeneration == null
+                        ? loginService.completeLogin(account, ipHash)
+                        : loginService.completeLogin(account, ipHash, operationGeneration);
+                return completed.thenApply(login -> {
+                    if (login.result() == io.github.touchfalls.authsecured.domain.auth.AuthResult.NO_SESSION) {
+                        return Outcome.of(Status.NO_PENDING);
+                    }
+                    return new Outcome(Status.OK,
+                            login.result() == io.github.touchfalls.authsecured.domain.auth.AuthResult.SUCCESS_NEW_ADDRESS,
+                            null, null, List.of(), remaining, previousFailures, login.session());
+                });
             });
         });
     }
@@ -140,10 +234,15 @@ public class TwoFactorService {
         if (ipHash == null || ipHash.length == 0) return done(Status.ERROR);
         // One check per player at a time, as for passwords: the lock is read before the code is
         // compared and written after it, so parallel guesses would all pass a stale "not locked".
+        return exclusive(playerUuid, () -> checkedAccount(playerUuid, ipHash, action));
+    }
+
+    private CompletableFuture<Outcome> exclusive(UUID playerUuid, java.util.function.Supplier<CompletableFuture<Outcome>> work) {
+        if (playerUuid == null) return done(Status.ERROR);
         if (!inFlight.add(playerUuid)) return done(Status.RATE_LIMITED);
         CompletableFuture<Outcome> result;
         try {
-            result = checkedAccount(playerUuid, ipHash, action);
+            result = work.get();
         } catch (RuntimeException exception) {
             result = CompletableFuture.failedFuture(exception);
         }
@@ -166,18 +265,49 @@ public class TwoFactorService {
         });
     }
 
-    /** A current code, or an unused backup code. Both work once. */
-    private CompletableFuture<Boolean> checkCode(Account account, TotpRepository.State state, String code) {
-        byte[] secret = totpService.decrypt(state.encryptedSecret());
-        long step;
+    private record CodeCheck(boolean valid, boolean usedBackupCode, boolean casMissed) { }
+
+    private CompletableFuture<Outcome> classifyCasMiss(UUID playerUuid, Account account, TotpRepository.State state,
+                                                       byte[] ipHash, Status staleCredentialStatus) {
+        return accountRepository.findByUuid(playerUuid).thenCompose(current -> {
+            if (current.isEmpty() || current.get().isPasswordChangeRequired()
+                    || !account.getPasswordChangedAt().equals(current.get().getPasswordChangedAt())) {
+                return done(staleCredentialStatus);
+            }
+            if (current.get().isLocked(Instant.now())) {
+                return done(Status.ACCOUNT_LOCKED);
+            }
+            return totpRepository.find(account.getId()).thenCompose(latest -> {
+                if (latest.isEmpty() || !latest.get().enabled()
+                        || !Arrays.equals(latest.get().encryptedSecret(), state.encryptedSecret())) {
+                    return done(Status.NOT_ENABLED);
+                }
+                return recordFailure(account, ipHash);
+            });
+        });
+    }
+
+    private long matchingTotpStep(byte[] encryptedSecret, String code, long lastStep) {
+        byte[] secret = totpService.decrypt(encryptedSecret);
         try {
-            step = totpService.matchingStep(secret, code, System.currentTimeMillis(), state.lastStep());
+            return totpService.matchingStep(secret, code, System.currentTimeMillis(), lastStep);
         } finally {
             Arrays.fill(secret, (byte) 0);
         }
-        if (step >= 0) return totpRepository.useStep(account.getId(), step);
-        if (code == null || code.isBlank()) return CompletableFuture.completedFuture(false);
-        return totpRepository.consumeBackupCode(account.getId(), totpService.hashBackupCode(code));
+    }
+
+    /** A current code, or an unused backup code. Both work once. */
+    private CompletableFuture<CodeCheck> checkCode(Account account, TotpRepository.State state, String code) {
+        long step = matchingTotpStep(state.encryptedSecret(), code, state.lastStep());
+        if (step >= 0) {
+            return totpRepository.useStep(account.getId(), state.encryptedSecret(), account.getPasswordChangedAt(), step)
+                    .thenApply(valid -> new CodeCheck(valid, false, !valid));
+        }
+        if (code == null || code.isBlank()) return CompletableFuture.completedFuture(new CodeCheck(false, false, false));
+        String hashed = totpService.hashBackupCode(code);
+        return totpRepository.consumeBackupCode(account.getId(), state.encryptedSecret(),
+                        account.getPasswordChangedAt(), hashed)
+                .thenApply(valid -> new CodeCheck(valid, valid, !valid && state.backupCodeHashes().contains(hashed)));
     }
 
     private CompletableFuture<Outcome> recordFailure(Account account, byte[] ipHash) {

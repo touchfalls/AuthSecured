@@ -8,7 +8,10 @@
     ${commands_mixins},
     "CommandSourceStackAccessor",
     "FoodDataMixin",
+    "EntityMixin",
+    "InventoryPacketMixin",
     "ItemEntityMixin",
+    "BlockItemMixin",
     "ServerGamePacketListenerImplMixin",
     "ServerLoginPacketListenerImplMixin"
   ],

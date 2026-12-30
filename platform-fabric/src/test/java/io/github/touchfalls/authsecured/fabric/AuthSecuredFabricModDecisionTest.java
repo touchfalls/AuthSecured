@@ -40,7 +40,7 @@ class AuthSecuredFabricModDecisionTest {
         assertFalse(AuthSecuredFabricMod.isForeignReplacement(true, "192.0.2.1", "192.0.2.1"));
         // Someone who never logged in holds no claim to the name.
         assertFalse(AuthSecuredFabricMod.isForeignReplacement(false, "192.0.2.1", "198.51.100.7"));
-        assertFalse(AuthSecuredFabricMod.isForeignReplacement(true, null, "198.51.100.7"));
+        assertTrue(AuthSecuredFabricMod.isForeignReplacement(true, null, "198.51.100.7"));
         assertTrue(AuthSecuredFabricMod.isForeignReplacement(true, "192.0.2.1", null));
     }
 

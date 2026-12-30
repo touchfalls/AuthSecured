@@ -1,5 +1,10 @@
 package io.github.touchfalls.authsecured.paper.listener;
 
+import static org.mockito.Mockito.*;
+import org.bukkit.entity.Player;
+import io.github.touchfalls.authsecured.infrastructure.config.ConfigManager;
+import io.github.touchfalls.authsecured.paper.player.PlayerRestrictionManager;
+import io.github.touchfalls.authsecured.paper.player.PaperMovementLock;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerArmorStandManipulateEvent;
@@ -27,6 +32,29 @@ class RestrictionEventCoverageTest {
         for (Class<?> event : Set.of(PlayerPortalEvent.class, InventoryDragEvent.class,
                 PlayerInteractAtEntityEvent.class, PlayerArmorStandManipulateEvent.class)) {
             assertTrue(handled.contains(event), event.getSimpleName() + " is not handled");
+        }
+    }
+
+    @Test
+    void logoutClosesInventoryAndBlocksVehicleDamageUntilLogin() {
+        var config = mock(ConfigManager.class);
+        when(config.getBoolean(anyString(), eq(true))).thenReturn(true);
+        var player = mock(Player.class);
+        var uuid = java.util.UUID.randomUUID();
+        when(player.getUniqueId()).thenReturn(uuid);
+        var restrictions = new PlayerRestrictionManager();
+        var listener = new PlayerAuthRestrictionListener(restrictions, config);
+        var event = mock(org.bukkit.event.vehicle.VehicleDamageEvent.class);
+        when(event.getAttacker()).thenReturn(player);
+        try (var bukkit = mockStatic(org.bukkit.Bukkit.class)) {
+            bukkit.when(() -> org.bukkit.Bukkit.getPlayer(uuid)).thenReturn(player);
+            restrictions.setMovementLock(new PaperMovementLock(config));
+            restrictions.setPlayerUnauthenticated(uuid, null);
+            verify(player).closeInventory();
+            listener.onVehicleDamage(event);
+            restrictions.setPlayerAuthenticated(uuid);
+            listener.onVehicleDamage(event);
+            verify(event, times(1)).setCancelled(true);
         }
     }
 }

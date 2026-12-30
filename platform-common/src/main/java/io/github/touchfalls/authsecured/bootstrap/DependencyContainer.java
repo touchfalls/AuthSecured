@@ -17,8 +17,7 @@ import io.github.touchfalls.authsecured.infrastructure.database.DatabaseSessionR
 import io.github.touchfalls.authsecured.infrastructure.database.DatabaseTotpRepository;
 import io.github.touchfalls.authsecured.infrastructure.security.TotpService;
 import io.github.touchfalls.authsecured.ports.TotpRepository;
-import io.github.touchfalls.authsecured.infrastructure.database.PostgresAccountRepository;
-import io.github.touchfalls.authsecured.infrastructure.database.SqliteAccountRepository;
+import io.github.touchfalls.authsecured.infrastructure.database.DatabaseAccountRepository;
 import io.github.touchfalls.authsecured.infrastructure.redis.MemoryRateLimitStore;
 import io.github.touchfalls.authsecured.infrastructure.redis.RedisRateLimitStore;
 import io.github.touchfalls.authsecured.infrastructure.security.Argon2PasswordHasher;
@@ -35,10 +34,15 @@ import io.github.touchfalls.authsecured.ports.UnifiedCommandExecutor;
 import redis.clients.jedis.JedisPool;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.Locale;
-import java.util.Set;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Builds the platform-neutral authentication graph shared by Paper and Fabric.
@@ -58,11 +62,84 @@ public final class DependencyContainer implements AutoCloseable {
     private SecurityService securityService;
     private MaintenanceService maintenanceService;
     private AuthenticationTimeoutService authenticationTimeoutService;
-    private UnifiedCommandExecutor commandExecutor;
+    private UnifiedCommandServiceImpl commandExecutor;
     private WebhookSecurityNotifier securityNotifier;
     private String rateLimitBackend = "memory";
     private RedisRateLimitStore redisRateLimitStore;
     private boolean ipHashSecretFromEnvironment;
+    private StartupSettings startupSettings;
+
+    record StartupSettings(
+            String database,
+            String sqliteFile,
+            String host,
+            int port,
+            String databaseName,
+            String username,
+            String passwordDigest,
+            int poolSize,
+            String sslMode,
+            int memoryKib,
+            int iterations,
+            int parallelism,
+            int hashLength,
+            int saltLength,
+            int minLength,
+            int maxLength,
+            String ipSecretDigest,
+            boolean redisEnabled,
+            boolean redisRequired,
+            String redisHost,
+            int redisPort,
+            String redisUriDigest) {
+        static StartupSettings from(ConfigManager config) {
+            String databaseType = config.getString("database.type", "sqlite").toLowerCase(Locale.ROOT);
+            boolean postgres = "postgresql".equals(databaseType) || "postgres".equals(databaseType);
+            int poolSize = config.getInt("database.postgresql.pool-size", 10, 1, 64);
+            boolean redisEnabled = config.getBoolean("redis.enabled", false);
+            String redisUri = redisEnabled ? config.getString("redis.uri-env", "") : "";
+            boolean redisUsesHost = redisEnabled && redisUri.isBlank();
+            int minLength = config.getInt("security.password.min-length", 8, 8, 128);
+            int maxLength = config.getInt("security.password.max-length", 128, minLength, 1024);
+            return new StartupSettings(
+                    postgres ? "postgresql" : "sqlite",
+                    postgres ? "" : config.getString("database.sqlite.file", "auth.db"),
+                    postgres ? config.getString("database.postgresql.host", "localhost") : null,
+                    postgres ? config.getInt("database.postgresql.port", 5432, 1, 65535) : 0,
+                    postgres ? config.getString("database.postgresql.database", "authsecured") : null,
+                    postgres ? config.getString("database.postgresql.username", "authsecured") : null,
+                    postgres ? digest(config.getString("database.postgresql.password-env", "")) : "",
+                    postgres ? poolSize : Math.min(4, poolSize),
+                    postgres ? config.getString("database.postgresql.ssl-mode",
+                            config.getBoolean("database.postgresql.ssl", false) ? "require" : "prefer")
+                            .toLowerCase(Locale.ROOT) : null,
+                    config.getInt("security.password.argon2.memory-kib", 65536, 8192, 1_048_576),
+                    config.getInt("security.password.argon2.iterations", 3, 1, 20),
+                    config.getInt("security.password.argon2.parallelism", 2, 1, 16),
+                    config.getInt("security.password.argon2.hash-length", 32, 16, 64),
+                    config.getInt("security.password.argon2.salt-length", 16, 16, 64),
+                    minLength,
+                    maxLength,
+                    digest(config.getString("security.ip-hashing.secret-env", "")),
+                    redisEnabled,
+                    redisEnabled && config.getBoolean("redis.required", false),
+                    redisUsesHost ? config.getString("redis.host", "localhost") : null,
+                    redisUsesHost ? config.getInt("redis.port", 6379, 1, 65535) : 0,
+                    redisUri.isBlank() ? "" : digest(redisUri));
+        }
+
+        private static String digest(String value) {
+            if (value == null || value.isEmpty()) return "";
+            try {
+                return HexFormat.of().formatHex(
+                        MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+            } catch (NoSuchAlgorithmException impossible) {
+                throw new IllegalStateException(impossible);
+            }
+        }
+    }
+
+    StartupSettings startupSettings() { return startupSettings; }
 
     public DependencyContainer(AuthPlatform platform) {
         this.platform = platform;
@@ -82,45 +159,33 @@ public final class DependencyContainer implements AutoCloseable {
         this.ipHashSecretFromEnvironment = ipHashSecret.fromEnvironment();
         this.ipHashService = new IpHashService(ipHashSecret.value(), logger);
 
-        String dbType = configManager.getString("database.type", "sqlite").toLowerCase(Locale.ROOT);
-        if (!Set.of("sqlite", "postgresql", "postgres").contains(dbType)) {
-            logger.warning("Unsupported database.type '" + dbType + "'; using sqlite.");
-            dbType = "sqlite";
-        }
-        String host = configManager.getString("database.postgresql.host", "localhost");
-        int port = configManager.getInt("database.postgresql.port", 5432, 1, 65535);
-        String database = configManager.getString("database.postgresql.database", "authsecured");
-        String username = configManager.getString("database.postgresql.username", "authsecured");
+        startupSettings = StartupSettings.from(configManager);
+        String dbType = startupSettings.database();
+        String host = startupSettings.host();
+        int port = startupSettings.port();
+        String database = startupSettings.databaseName();
+        String username = startupSettings.username();
         String password = configManager.getString("database.postgresql.password-env", "");
-        String sslMode = configManager.getString("database.postgresql.ssl-mode",
-                configManager.getBoolean("database.postgresql.ssl", false) ? "require" : "prefer");
-        int poolSize = configManager.getInt("database.postgresql.pool-size", 10, 1, 64);
-        String sqliteFile = new File(dataFolder,
-                configManager.getString("database.sqlite.file", "auth.db")).getAbsolutePath();
+        String sslMode = startupSettings.sslMode();
+        int poolSize = startupSettings.poolSize();
+        String sqliteFile = new File(dataFolder, startupSettings.sqliteFile()).getAbsolutePath();
 
         this.databaseManager = new DatabaseManager(logger, dbType, host, port, database, username,
                 password, sqliteFile, poolSize, sslMode);
 
         boolean postgres = databaseManager.isPostgres();
-        this.accountRepository = postgres
-                ? new PostgresAccountRepository(databaseManager.getDataSource(), databaseManager.getDbExecutor())
-                : new SqliteAccountRepository(databaseManager.getDataSource(), databaseManager.getDbExecutor());
+        this.accountRepository = new DatabaseAccountRepository(databaseManager);
         SessionRepository sessionRepository = new DatabaseSessionRepository(
                 databaseManager.getDataSource(), databaseManager.getDbExecutor(), postgres);
         AuditRepository auditRepository = new DatabaseAuditRepository(
                 databaseManager.getDataSource(), databaseManager.getDbExecutor(), postgres);
 
         PasswordHasher passwordHasher = new Argon2PasswordHasher(
-                configManager.getInt("security.password.argon2.memory-kib", 65536, 8192, 1_048_576),
-                configManager.getInt("security.password.argon2.iterations", 3, 1, 20),
-                configManager.getInt("security.password.argon2.parallelism", 2, 1, 16),
-                configManager.getInt("security.password.argon2.hash-length", 32, 16, 64),
-                configManager.getInt("security.password.argon2.salt-length", 16, 16, 64), logger);
+                startupSettings.memoryKib(), startupSettings.iterations(),
+                startupSettings.parallelism(), startupSettings.hashLength(), startupSettings.saltLength(), logger);
 
         RateLimitStore rateLimitStore = createRateLimitStore(logger);
-        int minLength = configManager.getInt("security.password.min-length", 8, 8, 128);
-        int maxLength = configManager.getInt("security.password.max-length", 128, minLength, 1024);
-        this.passwordService = new PasswordService(passwordHasher, minLength, maxLength, 4);
+        this.passwordService = new PasswordService(passwordHasher, startupSettings.minLength(), startupSettings.maxLength(), 4);
 
         int maxAccountAttempts = configManager.getInt(
                 "security.rate-limit.login.per-account.max-attempts", 5, 1, 10_000);
@@ -155,17 +220,10 @@ public final class DependencyContainer implements AutoCloseable {
                 sessionTimeoutSeconds,
                 configManager.getBoolean("session.verify-ip", true));
         this.sessionService.setExtendWhileOnline(configManager.getBoolean("session.extend-while-online", false));
-        this.sessionService.initialize().join();
 
         this.securityService = new SecurityService(
                 auditRepository, configManager.getBoolean("logging.audit.enabled", true), logger);
-        this.maintenanceService = new MaintenanceService(sessionService, securityService, logger,
-                configManager.getInt("logging.audit.cleanup-interval-seconds", 3_600, 60, 86_400),
-                configManager.getInt("logging.audit.retention-days", 30, 1, 3_650),
-                () -> platform.getRestrictionAdapter().getAuthenticatedPlayers());
         this.securityNotifier = createSecurityNotifier(logger);
-        RegistrationService registrationService = new RegistrationService(
-                accountRepository, passwordService, rateLimitService, securityService, logger);
         LoginService loginService = new LoginService(
                 accountRepository,
                 passwordService,
@@ -176,6 +234,8 @@ public final class DependencyContainer implements AutoCloseable {
                 accountLockSeconds,
                 securityNotifier, logger);
 
+        RegistrationService registrationService = new RegistrationService(
+                accountRepository, passwordService, rateLimitService, securityService, logger, loginService);
         this.authenticationTimeoutService = new AuthenticationTimeoutService(
                 configManager.getBoolean("auth-timeout.enabled", true),
                 configManager.getInt("auth-timeout.timeout-seconds", 60, 5, 3_600));
@@ -191,18 +251,23 @@ public final class DependencyContainer implements AutoCloseable {
                 rateLimitService, securityService, loginService));
         this.commandExecutor = new UnifiedCommandServiceImpl(authService, platform,
                 configManager.getLocalizationManager(), ipHashService, authenticationTimeoutService);
+        this.maintenanceService = new MaintenanceService(sessionService, securityService, logger,
+                configManager.getInt("logging.audit.cleanup-interval-seconds", 3_600, 60, 86_400),
+                configManager.getInt("logging.audit.retention-days", 30, 1, 3_650),
+                () -> platform.getRestrictionAdapter().getAuthenticatedPlayers(),
+                postgres ? commandExecutor::revokeStaleConnection : null);
     }
 
     private RateLimitStore createRateLimitStore(PlatformLogger logger) {
-        if (!configManager.getBoolean("redis.enabled", false)) {
+        if (!startupSettings.redisEnabled()) {
             this.rateLimitBackend = "memory";
             return new MemoryRateLimitStore();
         }
 
         String redisUri = configManager.getString("redis.uri-env", "");
-        String redisHost = configManager.getString("redis.host", "localhost");
-        int redisPort = configManager.getInt("redis.port", 6379, 1, 65535);
-        boolean required = configManager.getBoolean("redis.required", false);
+        String redisHost = startupSettings.redisHost();
+        int redisPort = startupSettings.redisPort();
+        boolean required = startupSettings.redisRequired();
         boolean uri = redisUri != null && !redisUri.isBlank();
         try {
             if (uri ? redisUri.startsWith("redis://") && !AdminOperations.isLoopbackHost(java.net.URI.create(redisUri).getHost())
@@ -217,18 +282,15 @@ public final class DependencyContainer implements AutoCloseable {
             this.jedisPool = uri
                     ? new JedisPool(redisUri)
                     : new JedisPool(redisHost, redisPort);
-            try (var jedis = jedisPool.getResource()) {
-                if (!"PONG".equalsIgnoreCase(jedis.ping())) {
-                    throw new IllegalStateException("Redis ping failed");
-                }
-            }
             this.rateLimitBackend = "redis";
-            this.redisExecutor = Executors.newFixedThreadPool(2, runnable -> {
+            this.redisExecutor = new ThreadPoolExecutor(2, 2, 0, TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(128), runnable -> {
                 Thread thread = new Thread(runnable, "authsecured-redis");
                 thread.setDaemon(true);
                 return thread;
             });
             this.redisRateLimitStore = new RedisRateLimitStore(jedisPool, logger, redisExecutor, required);
+            redisRateLimitStore.checkStartup();
             return redisRateLimitStore;
         } catch (RuntimeException exception) {
             if (jedisPool != null) {
@@ -355,7 +417,7 @@ public final class DependencyContainer implements AutoCloseable {
 
     public String getRateLimitBackend() {
         return redisRateLimitStore != null && redisRateLimitStore.isDegraded()
-                ? "memory-fallback" : rateLimitBackend;
+                ? (startupSettings.redisRequired() ? "redis-unavailable" : "memory-fallback") : rateLimitBackend;
     }
 
     public boolean isIpHashSecretFromEnvironment() {

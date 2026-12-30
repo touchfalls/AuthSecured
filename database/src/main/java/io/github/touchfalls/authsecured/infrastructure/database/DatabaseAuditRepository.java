@@ -50,7 +50,7 @@ public class DatabaseAuditRepository implements AuditRepository {
                 } else {
                     stmt.setInt(3, attempt.isSuccess() ? 1 : 0);
                     stmt.setString(4, attempt.getReason());
-                    stmt.setString(5, attempt.getCreatedAt().toString());
+                    stmt.setObject(5, DatabaseTasks.timestamp(false, attempt.getCreatedAt()));
                 }
                 stmt.executeUpdate();
             } catch (SQLException e) {
@@ -82,7 +82,7 @@ public class DatabaseAuditRepository implements AuditRepository {
                 if (isPostgres) {
                     stmt.setTimestamp(5, Timestamp.from(event.getCreatedAt()));
                 } else {
-                    stmt.setString(5, event.getCreatedAt().toString());
+                    stmt.setObject(5, DatabaseTasks.timestamp(false, event.getCreatedAt()));
                 }
                 stmt.executeUpdate();
             } catch (SQLException e) {
@@ -97,24 +97,9 @@ public class DatabaseAuditRepository implements AuditRepository {
             Instant loginThreshold = Instant.now().minusSeconds(loginAttemptsDays * 86400L);
             Instant eventThreshold = Instant.now().minusSeconds(securityEventsDays * 86400L);
 
-            String sqlLogin = isPostgres ?
-                    "DELETE FROM login_attempts WHERE created_at < ?" :
-                    "DELETE FROM login_attempts WHERE created_at < ?";
-            String sqlEvent = isPostgres ?
-                    "DELETE FROM security_events WHERE created_at < ?" :
-                    "DELETE FROM security_events WHERE created_at < ?";
-
             try (Connection conn = dataSource.getConnection()) {
-                try (PreparedStatement stmt = conn.prepareStatement(sqlLogin)) {
-                    if (isPostgres) stmt.setTimestamp(1, Timestamp.from(loginThreshold));
-                    else stmt.setString(1, loginThreshold.toString());
-                    stmt.executeUpdate();
-                }
-                try (PreparedStatement stmt = conn.prepareStatement(sqlEvent)) {
-                    if (isPostgres) stmt.setTimestamp(1, Timestamp.from(eventThreshold));
-                    else stmt.setString(1, eventThreshold.toString());
-                    stmt.executeUpdate();
-                }
+                purge(conn, "login_attempts", loginThreshold);
+                purge(conn, "security_events", eventThreshold);
             } catch (SQLException e) {
                 throw new IllegalStateException("Failed to purge audit records", e);
             }
@@ -134,6 +119,17 @@ public class DatabaseAuditRepository implements AuditRepository {
                     .limit(safeLimit)
                     .toList();
         }, executor);
+    }
+
+    private void purge(Connection conn, String table, Instant threshold) throws SQLException {
+        String sql = "DELETE FROM " + table + " WHERE " + (isPostgres ? "created_at < ?"
+                : "id IN (SELECT id FROM " + table + " WHERE created_at < ? LIMIT 5000)");
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setObject(1, DatabaseTasks.timestamp(isPostgres, threshold));
+            while (stmt.executeUpdate() == 5000 && !isPostgres) {
+                // Commit each SQLite batch before taking the writer lock again.
+            }
+        }
     }
 
     private void readLoginAttempts(List<AuditEntry> target, int limit, String usernameNormalized) {

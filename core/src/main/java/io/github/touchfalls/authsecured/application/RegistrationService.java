@@ -1,6 +1,7 @@
 package io.github.touchfalls.authsecured.application;
 
 import io.github.touchfalls.authsecured.domain.account.Account;
+import io.github.touchfalls.authsecured.application.LoginService.LoginOutcome;
 import io.github.touchfalls.authsecured.domain.auth.AuthResult;
 import io.github.touchfalls.authsecured.domain.security.SecurityEventType;
 import io.github.touchfalls.authsecured.ports.AccountRepository;
@@ -20,15 +21,12 @@ public class RegistrationService {
     private final RateLimitService rateLimitService;
     private final SecurityService securityService;
     private final PlatformLogger logger;
-
-    public RegistrationService(AccountRepository accountRepository, PasswordService passwordService,
-                                RateLimitService rateLimitService, SecurityService securityService) {
-        this(accountRepository, passwordService, rateLimitService, securityService, null);
-    }
+    private final LoginService loginService;
 
     public RegistrationService(AccountRepository accountRepository, PasswordService passwordService,
                                RateLimitService rateLimitService, SecurityService securityService,
-                               PlatformLogger logger) {
+                               PlatformLogger logger, LoginService loginService) {
+        this.loginService = loginService;
         this.accountRepository = accountRepository;
         this.passwordService = passwordService;
         this.rateLimitService = rateLimitService;
@@ -37,17 +35,28 @@ public class RegistrationService {
     }
 
     public CompletableFuture<AuthResult> register(UUID playerUuid, String username, char[] password, byte[] ipHash) {
-        if (ipHash == null || ipHash.length == 0) {
-            return CompletableFuture.completedFuture(AuthResult.INTERNAL_ERROR);
+        return registerWithDetails(playerUuid, username, password, ipHash).thenApply(LoginOutcome::result);
+    }
+
+    CompletableFuture<LoginOutcome> registerWithDetails(UUID playerUuid, String username, char[] password, byte[] ipHash) {
+        if (playerUuid == null || ipHash == null || ipHash.length == 0) {
+            return CompletableFuture.completedFuture(LoginOutcome.of(AuthResult.INTERNAL_ERROR));
         }
         if (!UsernameNormalizer.isValidUsername(username)) {
-            return CompletableFuture.completedFuture(AuthResult.VALIDATION_FAILED);
+            return CompletableFuture.completedFuture(LoginOutcome.of(AuthResult.VALIDATION_FAILED));
         }
 
         if (!passwordService.validatePolicy(password) || PasswordService.matchesUsername(password, username)) {
-            return CompletableFuture.completedFuture(AuthResult.VALIDATION_FAILED);
+            return CompletableFuture.completedFuture(LoginOutcome.of(AuthResult.VALIDATION_FAILED));
         }
 
+        Object operationGeneration = loginService.currentOperationGeneration(playerUuid);
+        return loginService.withPasswordLimit(playerUuid, ipHash, LoginOutcome.of(AuthResult.RATE_LIMITED),
+                () -> registerOnce(playerUuid, username, password, ipHash, operationGeneration));
+    }
+
+    private CompletableFuture<LoginOutcome> registerOnce(UUID playerUuid, String username, char[] password,
+                                                         byte[] ipHash, Object operationGeneration) {
         String normalizedUsername = UsernameNormalizer.normalize(username);
 
         return accountRepository.countAccountsByIpHash(ipHash)
@@ -56,43 +65,39 @@ public class RegistrationService {
                     if (!allowed) {
                         return securityService.logSecurityEvent(null, SecurityEventType.RATE_LIMIT_EXCEEDED,
                                         ipHash, "{\"reason\":\"registration_limit\"}")
-                                .thenApply(ignored -> AuthResult.RATE_LIMITED);
+                                .thenApply(ignored -> LoginOutcome.of(AuthResult.RATE_LIMITED));
                     }
 
                     return accountRepository.findByUsernameNormalized(normalizedUsername)
-                            .thenCompose(existingByUsername -> {
-                                if (existingByUsername.isPresent()) {
-                                    return CompletableFuture.completedFuture(AuthResult.ALREADY_REGISTERED);
+                            .thenCompose(existing -> existing.isPresent()
+                                    ? CompletableFuture.completedFuture(existing)
+                                    : accountRepository.findByUuid(playerUuid))
+                            .thenCompose(existing -> {
+                                if (existing.isPresent()) {
+                                    return CompletableFuture.completedFuture(LoginOutcome.of(AuthResult.ALREADY_REGISTERED));
                                 }
-                                return accountRepository.findByUuid(playerUuid)
-                                        .thenCompose(existingByUuid -> {
-                                            if (existingByUuid.isPresent()) {
-                                                return CompletableFuture.completedFuture(AuthResult.ALREADY_REGISTERED);
-                                            }
-
-                                            return passwordService.hashPasswordAsync(password)
-                                                    .thenCompose(hash -> {
-                                                        Account account = Account.createNew(playerUuid, username, normalizedUsername, hash);
-                                                        return accountRepository.save(account, ipHash, rateLimitService.getMaxRegistrationsPerIp())
-                                                                .thenCompose(savedAccount -> {
-                                                                    return securityService.logSecurityEvent(savedAccount.getId(),
-                                                                                    SecurityEventType.REGISTER_SUCCESS, ipHash, "{}")
-                                                                            .thenApply(ignored -> AuthResult.SUCCESS);
-                                                                });
-                                                    });
-                                        });
+                                return passwordService.hashPasswordAsync(password)
+                                        .thenCompose(hash -> accountRepository.save(
+                                                Account.createNew(playerUuid, username, normalizedUsername, hash),
+                                                ipHash, rateLimitService.getMaxRegistrationsPerIp()))
+                                        .thenCompose(saved -> securityService.logSecurityEvent(
+                                                        saved.getId(), SecurityEventType.REGISTER_SUCCESS, ipHash, "{}")
+                                                .thenCompose(v -> operationGeneration == null
+                                                        ? loginService.startSession(saved, ipHash)
+                                                        : loginService.startSession(saved, ipHash, operationGeneration))
+                                                .exceptionally(error -> {
+                                                    if (logger != null) logger.warning("Account created, but session creation failed ("
+                                                            + FailureDiagnostics.causeTypes(error) + ").");
+                                                    return LoginOutcome.of(AuthResult.REGISTERED_LOGIN_REQUIRED);
+                                                }));
                             });
                 }).exceptionally(ex -> {
-                    if (isDuplicateAccount(ex)) return AuthResult.ALREADY_REGISTERED;
-                    if (hasCause(ex, AccountLimitExceededException.class)) return AuthResult.RATE_LIMITED;
+                    if (hasCause(ex, DuplicateAccountException.class)) return LoginOutcome.of(AuthResult.ALREADY_REGISTERED);
+                    if (hasCause(ex, AccountLimitExceededException.class)) return LoginOutcome.of(AuthResult.RATE_LIMITED);
                     if (logger != null) logger.severe("Registration failed internally ("
                             + FailureDiagnostics.causeTypes(ex) + "). Sensitive details are hidden.");
-                    return AuthResult.INTERNAL_ERROR;
+                    return LoginOutcome.of(AuthResult.INTERNAL_ERROR);
                 });
-    }
-
-    private static boolean isDuplicateAccount(Throwable error) {
-        return hasCause(error, DuplicateAccountException.class);
     }
 
     private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {

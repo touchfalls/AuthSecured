@@ -30,12 +30,26 @@ public class PaperAuthPlatform implements AuthPlatform {
 
     @Override
     public java.util.Collection<String> onlinePlayerAddresses() {
-        java.util.List<String> addresses = new java.util.ArrayList<>();
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            java.net.InetSocketAddress socket = player.getAddress();
-            if (socket != null && socket.getAddress() != null) addresses.add(socket.getAddress().getHostAddress());
-        }
-        return addresses;
+        return online.values().stream().map(OnlinePlayer::address).filter(java.util.Objects::nonNull)
+                .map(java.net.InetAddress::getHostAddress).toList();
+    }
+
+    public record OnlinePlayer(UUID uuid, String name, java.net.InetAddress address, Player connection) {}
+    private final java.util.Map<UUID, OnlinePlayer> online = new java.util.concurrent.ConcurrentHashMap<>();
+
+    public java.util.Collection<OnlinePlayer> onlinePlayers() {
+        return java.util.List.copyOf(online.values());
+    }
+
+    public void joined(Player player) {
+        var socket = player.getAddress();
+        online.put(player.getUniqueId(), new OnlinePlayer(player.getUniqueId(), player.getName(),
+                socket == null ? null : socket.getAddress(), player));
+    }
+
+    public boolean left(Player player) {
+        OnlinePlayer current = online.get(player.getUniqueId());
+        return current != null && current.connection() == player && online.remove(current.uuid(), current);
     }
 
     @Override
@@ -84,12 +98,16 @@ public class PaperAuthPlatform implements AuthPlatform {
 
     @Override
     public void runTaskForPlayer(UUID playerUuid, Runnable task) {
+        runTaskForPlayer(playerUuid, task, null);
+    }
+
+    @Override
+    public void runTaskForPlayer(UUID playerUuid, Runnable task, Runnable onDropped) {
         Player player = Bukkit.getPlayer(playerUuid);
-        if (player == null) {
-            // The task finds the player gone and only cleans up; no region owns them anymore.
-            scheduler.runOrScheduleGlobal(task);
-        } else {
-            scheduler.runOrSchedule(player, task);
+        if (player != null && player.isOnline()) {
+            scheduler.runOrSchedule(player, task, onDropped != null ? onDropped : () -> {});
+        } else if (onDropped != null) {
+            onDropped.run();
         }
     }
 
@@ -105,9 +123,17 @@ public class PaperAuthPlatform implements AuthPlatform {
     }
 
     @Override
+    @SuppressWarnings("deprecation") // Player.locale() is Paper-only; getLocale() also works on Spigot.
+    public String getPlayerLocale(UUID playerUuid) {
+        Player player = Bukkit.getPlayer(playerUuid);
+        return player != null && player.isOnline() ? player.getLocale() : null;
+    }
+
+    @Override
     public Object currentConnectionToken(UUID playerUuid) {
         // A reconnecting player gets a new Player instance; its identity is a safe token.
-        return Bukkit.getPlayer(playerUuid);
+        Player player = Bukkit.getPlayer(playerUuid);
+        return player != null && player.isOnline() ? player : null;
     }
 
     @Override

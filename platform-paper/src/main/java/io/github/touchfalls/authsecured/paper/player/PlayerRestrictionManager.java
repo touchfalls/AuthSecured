@@ -1,15 +1,17 @@
 package io.github.touchfalls.authsecured.paper.player;
 
+import io.github.touchfalls.authsecured.ports.PlayerRestrictionAdapter;
 import io.github.touchfalls.authsecured.domain.auth.AuthState;
 import org.bukkit.Location;
 
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
-public class PlayerRestrictionManager {
+public class PlayerRestrictionManager implements PlayerRestrictionAdapter {
 
     /** Applies and removes client-side movement locks; a no-op outside a running server. */
     public interface MovementLock {
@@ -46,10 +48,10 @@ public class PlayerRestrictionManager {
         if (changed) commandListRefresher.accept(playerUuid);
     }
 
-    public void setPlayerUnauthenticated(UUID playerUuid, Location currentLocation) {
+    public void setPlayerUnauthenticated(UUID playerUuid, Object location) {
         boolean changed = authenticatedPlayers.remove(playerUuid);
         playerStates.put(playerUuid, AuthState.AUTH_REQUIRED);
-        if (currentLocation != null) {
+        if (location instanceof Location currentLocation) {
             initialLocations.putIfAbsent(playerUuid, currentLocation.clone());
         }
         movementLock.lock(playerUuid);
@@ -83,5 +85,13 @@ public class PlayerRestrictionManager {
 
     public AuthState getAuthState(UUID playerUuid) {
         return playerStates.getOrDefault(playerUuid, AuthState.AUTH_REQUIRED);
+    }
+
+    public Optional<AuthState> findOnlineAuthState(UUID playerUuid) {
+        return Optional.ofNullable(playerStates.get(playerUuid));
+    }
+
+    public void updateAnchor(UUID uuid, Location location) {
+        if (!isAuthenticated(uuid)) initialLocations.put(uuid, location.clone());
     }
 }

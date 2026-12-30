@@ -1,7 +1,8 @@
 package io.github.touchfalls.authsecured.paper.listener;
 
+import io.github.touchfalls.authsecured.paper.adapter.PaperAuthPlatform;
+import io.github.touchfalls.authsecured.ports.UnifiedCommandExecutor;
 import io.github.touchfalls.authsecured.application.AuthService;
-import io.github.touchfalls.authsecured.domain.auth.AuthResult;
 import io.github.touchfalls.authsecured.application.AuthenticationTimeoutService;
 import io.github.touchfalls.authsecured.infrastructure.config.ConfigManager;
 import io.github.touchfalls.authsecured.infrastructure.security.IpHashService;
@@ -32,11 +33,15 @@ public class PlayerConnectionListener implements Listener {
     private final AuthenticationTimeoutService authenticationTimeoutService;
     private final Plugin plugin;
     private final PaperScheduler scheduler;
+    private final PaperAuthPlatform platform;
+    private final UnifiedCommandExecutor commands;
 
     public PlayerConnectionListener(AuthService authService, PlayerRestrictionManager restrictionManager,
                                     ConfigManager configManager, IpHashService ipHashService,
                                     AuthenticationTimeoutService authenticationTimeoutService, Plugin plugin,
-                                    PaperScheduler scheduler) {
+                                    PaperScheduler scheduler, PaperAuthPlatform platform, UnifiedCommandExecutor commands) {
+        this.platform = platform;
+        this.commands = commands;
         this.authService = authService;
         this.restrictionManager = restrictionManager;
         this.configManager = configManager;
@@ -58,12 +63,11 @@ public class PlayerConnectionListener implements Listener {
         if (event.getLoginResult() != AsyncPlayerPreLoginEvent.Result.ALLOWED) return;
         // Mojang proved the identity, so the owner may take over their own stale connection.
         if (Bukkit.getOnlineMode()) return;
-        for (Player online : Bukkit.getOnlinePlayers()) {
-            boolean sameIdentity = online.getUniqueId().equals(event.getUniqueId())
-                    || online.getName().equalsIgnoreCase(event.getName());
-            InetSocketAddress onlineSocket = online.getAddress();
-            if (sameIdentity && isForeignReplacement(restrictionManager.isAuthenticated(online.getUniqueId()),
-                    onlineSocket == null ? null : onlineSocket.getAddress(), event.getAddress())) {
+        for (var online : platform.onlinePlayers()) {
+            boolean sameIdentity = online.uuid().equals(event.getUniqueId())
+                    || online.name().equalsIgnoreCase(event.getName());
+            if (sameIdentity && isForeignReplacement(restrictionManager.isAuthenticated(online.uuid()),
+                    online.address(), event.getAddress())) {
                 event.disallow(AsyncPlayerPreLoginEvent.Result.KICK_OTHER, configManager.getMessage(
                         "messages.duplicate-login-denied", "&cThis player is already online."));
                 return;
@@ -72,7 +76,7 @@ public class PlayerConnectionListener implements Listener {
     }
 
     static boolean isForeignReplacement(boolean onlineAuthenticated, InetAddress onlineAddress, InetAddress newAddress) {
-        return onlineAuthenticated && onlineAddress != null && !onlineAddress.equals(newAddress);
+        return onlineAuthenticated && (onlineAddress == null || !onlineAddress.equals(newAddress));
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
@@ -81,57 +85,38 @@ public class PlayerConnectionListener implements Listener {
         UUID uuid = player.getUniqueId();
         String playerName = player.getName();
 
-        restrictionManager.setPlayerUnauthenticated(uuid, player.getLocation());
-        authenticationTimeoutService.start(uuid);
+        platform.joined(player);
 
         boolean onlineModeBypass = configManager.getBoolean("auth.online-mode.bypass-password", true);
         if (onlineModeBypass && PremiumIdentity.isVerified(uuid, Bukkit.getOnlineMode(),
                 configManager.getBoolean("auth.online-mode.trust-proxy-uuid", false))) {
             restrictionManager.setPlayerAuthenticated(uuid);
             authenticationTimeoutService.clear(uuid);
-            player.sendMessage(configManager.getMessage("messages.auth-bypass", "&aOnline-mode active: Automatically authenticated!"));
+            sendLocalized(player, "messages.auth-bypass", "&aOnline-mode active: Automatically authenticated!");
             return;
         }
 
+        restrictionManager.setPlayerUnauthenticated(uuid, player.getLocation());
+        authenticationTimeoutService.start(uuid);
         InetSocketAddress socketAddress = player.getAddress();
         String rawIp = (socketAddress != null && socketAddress.getAddress() != null) ? socketAddress.getAddress().getHostAddress() : "";
         byte[] hashedIp = ipHashService.hashIp(rawIp);
 
-        authService.restoreSession(uuid, playerName, hashedIp).thenAccept(result -> {
-            scheduler.schedule(player, () -> {
-                if (!isCurrentPlayer(player, uuid)) return;
-                if (result == AuthResult.SUCCESS || result == AuthResult.SUCCESS_NEW_ADDRESS) {
-                    restrictionManager.setPlayerAuthenticated(uuid);
-                    authenticationTimeoutService.clear(uuid);
-                    player.sendMessage(configManager.getMessage("messages.session-restored", "&aSession restored automatically!"));
-                    if (result == AuthResult.SUCCESS_NEW_ADDRESS) {
-                        player.sendMessage(configManager.getMessage("messages.login-new-address", "&eLogin from a new address."));
-                    }
-                } else {
-                    authService.isRegistered(uuid).thenAccept(registered -> {
-                        scheduler.schedule(player, () -> {
-                            if (!isCurrentPlayer(player, uuid)) return;
-                            if (registered) {
-                                player.sendMessage(configManager.getMessage("messages.login-prompt", "&ePlease log in using /login <password>"));
-                            } else {
-                                player.sendMessage(configManager.getMessage("messages.register-prompt", "&ePlease register using /register <password> <password>"));
-                            }
-                        });
-                    }).exceptionally(ex -> {
-                        plugin.getLogger().severe("Registration status check failed for " + playerName + ".");
-                        return null;
-                    });
-                }
-            });
-        }).exceptionally(ex -> {
-            plugin.getLogger().severe("Session validation failed for " + playerName + ".");
-            return null;
-        });
+        commands.restoreOnJoin(uuid, playerName, hashedIp, task -> scheduler.schedule(player, () -> {
+            if (isCurrentPlayer(player, uuid)) task.run();
+        }));
+    }
+
+    @SuppressWarnings("deprecation") // Player.locale() is Paper-only; getLocale() also works on Spigot.
+    private void sendLocalized(Player player, String key, String fallback) {
+        player.sendMessage(configManager.getMessageForLocale(player.getLocale(), key, fallback));
     }
 
     @EventHandler
     public void onPlayerQuit(PlayerQuitEvent event) {
+        if (!platform.left(event.getPlayer())) return;
         UUID uuid = event.getPlayer().getUniqueId();
+        commands.clearPendingLogin(uuid);
         boolean authenticated = restrictionManager.isAuthenticated(uuid);
         authenticationTimeoutService.clear(uuid);
         restrictionManager.removePlayer(uuid);
@@ -142,6 +127,7 @@ public class PlayerConnectionListener implements Listener {
                 return null;
             });
         }
+        authService.getSessionService().forget(uuid);
     }
 
     private static boolean isCurrentPlayer(Player player, UUID uuid) {

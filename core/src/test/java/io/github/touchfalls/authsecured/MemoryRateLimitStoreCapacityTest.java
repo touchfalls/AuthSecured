@@ -54,4 +54,13 @@ class MemoryRateLimitStoreCapacityTest {
         assertTrue(store.isLocked("long").join());
         assertTrue(store.isLocked("fresh").join());
     }
+
+    @Test
+    void ipLockFloodCannotEvictAccountLocks() {
+        var store = new MemoryRateLimitStore(1);
+        store.setLock("authsecured:lock:account:player", 900);
+        store.setLock("authsecured:lock:ip:a", 1800);
+        store.setLock("authsecured:lock:ip:b", 1800);
+        assertTrue(store.isLocked("authsecured:lock:account:player").join());
+    }
 }
