@@ -11,6 +11,7 @@
     "EntityMixin",
     "InventoryPacketMixin",
     "ItemEntityMixin",
+    "BlockItemMixin",
     "ServerGamePacketListenerImplMixin",
     "ServerLoginPacketListenerImplMixin"
   ],

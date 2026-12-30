@@ -1,6 +1,8 @@
 package io.github.touchfalls.authsecured.fabric.mixin;
 
 import io.github.touchfalls.authsecured.fabric.AuthSecuredFabricMod;
+import io.github.touchfalls.authsecured.fabric.PlayerActionRestriction;
+import io.github.touchfalls.authsecured.fabric.EntityInteractionRestriction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ServerboundChatCommandPacket;
 import net.minecraft.network.protocol.game.ServerboundChatCommandSignedPacket;
@@ -105,8 +107,7 @@ public abstract class ServerGamePacketListenerImplMixin {
 
     @Inject(method = "handleUseItemOn", at = @At("HEAD"), cancellable = true)
     private void authsecured$blockUseItemOn(ServerboundUseItemOnPacket packet, CallbackInfo callback) {
-        if (restricted("restrictions.block-interactions", true)
-                || restricted("restrictions.block-block-place", true)) {
+        if (restricted("restrictions.block-interactions", true)) {
             callback.cancel();
         }
     }
@@ -120,8 +121,9 @@ public abstract class ServerGamePacketListenerImplMixin {
 
     @Inject(method = "handleInteract", at = @At("HEAD"), cancellable = true)
     private void authsecured$blockEntityInteraction(ServerboundInteractPacket packet, CallbackInfo callback) {
-        if (restricted("restrictions.block-interactions", true)
-                || restricted("restrictions.block-damage-dealt", true)) {
+        if (EntityInteractionRestriction.blocked(packet,
+                restricted("restrictions.block-interactions", true),
+                restricted("restrictions.block-damage-dealt", true))) {
             callback.cancel();
         }
     }
@@ -129,13 +131,8 @@ public abstract class ServerGamePacketListenerImplMixin {
     @Inject(method = "handlePlayerAction", at = @At("HEAD"), cancellable = true)
     private void authsecured$blockPlayerAction(ServerboundPlayerActionPacket packet, CallbackInfo callback) {
         String action = packet.getAction().name();
-        boolean dropAction = action.startsWith("DROP_");
-        boolean destroyAction = action.contains("DESTROY_BLOCK");
-        boolean swapAction = action.startsWith("SWAP_ITEM");
-        if ((dropAction && restricted("restrictions.block-item-drop", true))
-                || (destroyAction && restricted("restrictions.block-block-break", true))
-                || ("STAB".equals(action) && restricted("restrictions.block-damage-dealt", true))
-                || (swapAction && restricted("restrictions.block-interactions", true))) {
+        String setting = PlayerActionRestriction.settingFor(action);
+        if (setting != null && restricted(setting, true)) {
             callback.cancel();
         }
     }

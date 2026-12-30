@@ -63,9 +63,14 @@ java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(if (javaRelease == 25) 26 else 21))
 }
 
+sourceSets.test {
+    java.srcDir(if (minecraftVersion.startsWith("26.")) "src/interactions-26-test/java" else "src/interactions-1-test/java")
+}
+
 sourceSets.main {
     val legacy = minecraftVersion == "1.21.1"
     java.srcDir(if (legacy) "src/legacy/java" else "src/modern/java")
+    java.srcDir(if (minecraftVersion.startsWith("26.")) "src/interactions-26/java" else "src/interactions-1/java")
     if (minecraftVersion.startsWith("26.")) {
         java.srcDir("src/commands-26/java")
     }
