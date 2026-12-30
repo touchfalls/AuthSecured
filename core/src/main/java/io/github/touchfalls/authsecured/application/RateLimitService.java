@@ -77,7 +77,7 @@ public class RateLimitService {
         }
         String accountKey = "authsecured:ratelimit:account:" + usernameNormalized;
         String lockKey = "authsecured:lock:account:" + usernameNormalized;
-        return rateLimitStore.reset(accountKey).thenCompose(v -> rateLimitStore.reset(lockKey));
+        return rateLimitStore.resetAccount(accountKey, accountWindowSeconds, lockKey, accountLockSeconds);
     }
 
     public long getAccountWindowSeconds() {

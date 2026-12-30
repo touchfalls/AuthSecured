@@ -14,6 +14,7 @@ public interface UnifiedCommandExecutor {
                                                   char[] newPassword, String ipAddress);
     CompletableFuture<Void> executeLogout(UUID playerUuid);
     void clearPendingLogin(UUID playerUuid);
+    void restoreOnJoin(UUID uuid, String name, byte[] ipHash, java.util.function.Consumer<Runnable> schedule);
     void executeAuthStatus(UUID playerUuid);
 
     /**

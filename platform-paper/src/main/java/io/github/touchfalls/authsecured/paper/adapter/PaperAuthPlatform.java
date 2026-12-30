@@ -98,8 +98,17 @@ public class PaperAuthPlatform implements AuthPlatform {
 
     @Override
     public void runTaskForPlayer(UUID playerUuid, Runnable task) {
+        runTaskForPlayer(playerUuid, task, null);
+    }
+
+    @Override
+    public void runTaskForPlayer(UUID playerUuid, Runnable task, Runnable onDropped) {
         Player player = Bukkit.getPlayer(playerUuid);
-        if (player != null && player.isOnline()) scheduler.runOrSchedule(player, task);
+        if (player != null && player.isOnline()) {
+            scheduler.runOrSchedule(player, task, onDropped != null ? onDropped : () -> {});
+        } else if (onDropped != null) {
+            onDropped.run();
+        }
     }
 
     @Override

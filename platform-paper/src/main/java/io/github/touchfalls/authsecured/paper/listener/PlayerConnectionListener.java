@@ -3,7 +3,6 @@ package io.github.touchfalls.authsecured.paper.listener;
 import io.github.touchfalls.authsecured.paper.adapter.PaperAuthPlatform;
 import io.github.touchfalls.authsecured.ports.UnifiedCommandExecutor;
 import io.github.touchfalls.authsecured.application.AuthService;
-import io.github.touchfalls.authsecured.domain.auth.AuthResult;
 import io.github.touchfalls.authsecured.application.AuthenticationTimeoutService;
 import io.github.touchfalls.authsecured.infrastructure.config.ConfigManager;
 import io.github.touchfalls.authsecured.infrastructure.security.IpHashService;
@@ -103,36 +102,9 @@ public class PlayerConnectionListener implements Listener {
         String rawIp = (socketAddress != null && socketAddress.getAddress() != null) ? socketAddress.getAddress().getHostAddress() : "";
         byte[] hashedIp = ipHashService.hashIp(rawIp);
 
-        authService.restoreSession(uuid, playerName, hashedIp).thenAccept(result -> {
-            scheduler.schedule(player, () -> {
-                if (!isCurrentPlayer(player, uuid)) return;
-                if (result == AuthResult.SUCCESS || result == AuthResult.SUCCESS_NEW_ADDRESS) {
-                    restrictionManager.setPlayerAuthenticated(uuid);
-                    authenticationTimeoutService.clear(uuid);
-                    sendLocalized(player, "messages.session-restored", "&aSession restored automatically!");
-                    if (result == AuthResult.SUCCESS_NEW_ADDRESS) {
-                        sendLocalized(player, "messages.login-new-address", "&eLogin from a new address.");
-                    }
-                } else {
-                    authService.isRegistered(uuid).thenAccept(registered -> {
-                        scheduler.schedule(player, () -> {
-                            if (!isCurrentPlayer(player, uuid)) return;
-                            if (registered) {
-                                sendLocalized(player, "messages.login-prompt", "&ePlease log in using /login <password>");
-                            } else {
-                                sendLocalized(player, "messages.register-prompt", "&ePlease register using /register <password> <password>");
-                            }
-                        });
-                    }).exceptionally(ex -> {
-                        plugin.getLogger().severe("Registration status check failed for " + playerName + ".");
-                        return null;
-                    });
-                }
-            });
-        }).exceptionally(ex -> {
-            plugin.getLogger().severe("Session validation failed for " + playerName + ".");
-            return null;
-        });
+        commands.restoreOnJoin(uuid, playerName, hashedIp, task -> scheduler.schedule(player, () -> {
+            if (isCurrentPlayer(player, uuid)) task.run();
+        }));
     }
 
     @SuppressWarnings("deprecation") // Player.locale() is Paper-only; getLocale() also works on Spigot.
@@ -155,6 +127,7 @@ public class PlayerConnectionListener implements Listener {
                 return null;
             });
         }
+        authService.getSessionService().forget(uuid);
     }
 
     private static boolean isCurrentPlayer(Player player, UUID uuid) {

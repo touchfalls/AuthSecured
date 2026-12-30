@@ -25,6 +25,11 @@ public interface AuthPlatform {
     default void runTaskForPlayer(UUID playerUuid, Runnable task) {
         runTaskOnMainThread(task);
     }
+
+    /** Like {@link #runTaskForPlayer(UUID, Runnable)}, running {@code onDropped} if the player leaves before {@code task} runs. */
+    default void runTaskForPlayer(UUID playerUuid, Runnable task, Runnable onDropped) {
+        runTaskForPlayer(playerUuid, task);
+    }
     boolean isOnlineMode();
 
     /** Remote IP addresses (as text) of the players that are online now; empty when unknown. */

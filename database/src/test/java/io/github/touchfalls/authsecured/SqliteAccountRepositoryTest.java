@@ -35,6 +35,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -149,7 +150,7 @@ class SqliteAccountRepositoryTest {
 
         Account updated = repository.findByUuid(saved.getUuid()).join().orElseThrow();
         assertEquals(20, updated.getFailedLoginAttempts());
-        assertTrue(repository.resetFailedAttemptsAtomic(saved.getId(), now.plusSeconds(1)).join());
+        assertTrue(repository.resetFailedAttemptsAtomic(saved.getId(), saved.getPasswordChangedAt(), now.plusSeconds(1)).join());
         assertEquals(0, repository.findByUuid(saved.getUuid()).join().orElseThrow().getFailedLoginAttempts());
     }
 
@@ -359,7 +360,7 @@ class SqliteAccountRepositoryTest {
             assertEquals(1, pragma.getInt(1));
         }
 
-        assertTrue(repository.delete(uuid).join());
+        assertTrue(repository.delete(account.getId()).join());
         try (Connection connection = databaseManager.getDataSource().getConnection();
              Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM sessions")) {
@@ -396,5 +397,33 @@ class SqliteAccountRepositoryTest {
         assertTrue(repository.exchangeLastLoginIpHash(id, new byte[]{1, 2}).join().isEmpty());
         assertEquals(2, repository.exchangeLastLoginIpHash(id, new byte[]{3}).join().orElseThrow().length);
         assertEquals(3, repository.exchangeLastLoginIpHash(id, new byte[]{4}).join().orElseThrow()[0]);
+    }
+
+    @Test
+    void deletingStaleAccountIdPreservesRecreatedAccountAndSessionWithSameUuid() {
+        UUID uuid = UUID.randomUUID();
+        Account first = repository.save(Account.createNew(uuid, "Recreated", "recreated", "hash1"), null).join();
+        DatabaseSessionRepository sessions = new DatabaseSessionRepository(
+                databaseManager.getDataSource(), databaseManager.getDbExecutor(), false);
+        sessions.save(Session.create(first.getId(), uuid, "server", 1800)).join();
+        assertEquals(1, sessions.countActiveByPlayerUuid(uuid).join());
+
+        assertTrue(repository.delete(first.getId()).join());
+        assertEquals(0, sessions.countActiveByPlayerUuid(uuid).join());
+
+        Account recreated = repository.save(Account.createNew(uuid, "Recreated", "recreated", "hash2"), null).join();
+        assertNotEquals(first.getId(), recreated.getId());
+        Session recreatedSession = Session.create(recreated.getId(), uuid, "server", 1800);
+        sessions.save(recreatedSession).join();
+
+        assertFalse(repository.delete(first.getId()).join());
+
+        Account surviving = repository.findByUuid(uuid).join().orElseThrow();
+        assertEquals(recreated.getId(), surviving.getId());
+        assertEquals("hash2", surviving.getPasswordHash());
+        Session survivingSession = sessions.findActiveByPlayerUuid(uuid).join().orElseThrow();
+        assertEquals(recreatedSession.getId(), survivingSession.getId());
+        assertEquals(recreated.getId(), survivingSession.getAccountId());
+        assertEquals(1, sessions.countActiveByPlayerUuid(uuid).join());
     }
 }

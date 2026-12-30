@@ -20,6 +20,8 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -166,13 +168,20 @@ class PostgresIntegrationTest {
                 sessions.findRestorableByPlayerUuid(account.getUuid(), home).join().orElseThrow().getId());
         assertEquals(newer.getId(), sessions.findActiveByPlayerUuid(account.getUuid()).join().orElseThrow().getId());
 
-        sessions.extendActive(List.of(account.getUuid()), now.plusSeconds(3600)).join();
+        sessions.extendActive(List.of(newer.getId()), now.plusSeconds(3600)).join();
         assertTrue(sessions.findActiveByPlayerUuid(account.getUuid()).join().orElseThrow()
                 .getExpiresAt().isAfter(now.plusSeconds(3000)));
 
-        var firstRevoke = sessions.revokeAllForAccount(account.getId());
-        var secondRevoke = sessions.revokeAllForAccount(account.getId());
-        assertNotEquals(firstRevoke.join(), secondRevoke.join());
+        assertTrue(sessions.findRestorableByPlayerUuid(account.getUuid(), home).join().orElseThrow()
+                .getExpiresAt().isBefore(now.plusSeconds(601)));
+        var summary = sessions.summary(account.getUuid()).join();
+        assertEquals(2, summary.count());
+        assertTrue(summary.expiresAt().isAfter(now.plusSeconds(3000)));
+
+        var knownSessions = sessions.findSavedSessionIds(account.getUuid()).join();
+        var firstRevoke = sessions.revokeSavedSessions(account.getUuid(), knownSessions);
+        var secondRevoke = sessions.revokeSavedSessions(account.getUuid(), knownSessions);
+        assertEquals(Set.of(Optional.of(account.getId()), Optional.empty()), Set.of(firstRevoke.join(), secondRevoke.join()));
         assertEquals(0, sessions.countActiveByPlayerUuid(account.getUuid()).join());
         sessions.deleteExpired().join();
     }
@@ -196,20 +205,247 @@ class PostgresIntegrationTest {
     void authenticatorStateSurvivesTheRoundTrip() {
         Account account = register();
         TotpRepository totp = new DatabaseTotpRepository(database.getDataSource(), database.getDbExecutor(), true);
+        Instant revision = account.getPasswordChangedAt();
 
-        totp.savePending(account.getId(), new byte[]{7, 7, 7}).join();
-        assertTrue(totp.enable(account.getId(), new byte[]{7, 7, 7}, 100, List.of("a", "b")).join());
-        assertFalse(totp.useStep(account.getId(), new byte[]{7, 7, 7}, 100).join(), "a used step cannot be used again");
-        assertTrue(totp.useStep(account.getId(), new byte[]{7, 7, 7}, 101).join());
-        assertTrue(totp.consumeBackupCode(account.getId(), "a").join());
-        assertFalse(totp.consumeBackupCode(account.getId(), "a").join());
+        byte[] secret = {7, 7, 7};
+        assertFalse(totp.savePending(account.getId(), null, secret, revision.minusSeconds(1)).join());
+        assertTrue(totp.savePending(account.getId(), null, secret, revision).join());
+        assertFalse(totp.savePending(account.getId(), null, new byte[]{8, 8, 8}, revision).join(),
+                "stale draft cannot overwrite newer pending setup");
+        assertFalse(totp.enable(account.getId(), new byte[]{7, 7, 7}, revision.minusSeconds(1), 100, List.of("a", "b")).join());
+        assertTrue(totp.enable(account.getId(), new byte[]{7, 7, 7}, revision, 100, List.of("a", "b")).join());
+        assertFalse(totp.useStep(account.getId(), new byte[]{7, 7, 7}, revision, 100).join(), "a used step cannot be used again");
+        assertFalse(totp.useStep(account.getId(), new byte[]{7, 7, 7}, revision.minusSeconds(1), 101).join());
+        assertTrue(totp.useStep(account.getId(), new byte[]{7, 7, 7}, revision, 101).join());
+        assertFalse(totp.consumeBackupCode(account.getId(), new byte[]{1, 1, 1}, revision, "a").join());
+        assertFalse(totp.consumeBackupCode(account.getId(), secret, revision.minusSeconds(1), "a").join());
+        assertTrue(totp.consumeBackupCode(account.getId(), secret, revision, "a").join());
+        assertFalse(totp.consumeBackupCode(account.getId(), secret, revision, "a").join());
+        assertFalse(totp.replaceBackupCodes(account.getId(), secret, revision.minusSeconds(1), 102, List.of("c")).join());
 
         TotpRepository.State state = totp.find(account.getId()).join().orElseThrow();
         assertTrue(state.enabled());
         assertArrayEquals(new byte[]{7, 7, 7}, state.encryptedSecret());
         assertEquals(List.of("b"), state.backupCodeHashes());
 
-        totp.disable(account.getId()).join();
+        assertFalse(totp.disable(account.getId(), new byte[]{1}, revision).join());
+        assertFalse(totp.disable(account.getId(), secret, revision.minusSeconds(1)).join());
+        assertTrue(totp.disable(account.getId(), secret, revision).join());
         assertFalse(totp.find(account.getId()).join().map(TotpRepository.State::enabled).orElse(false));
+    }
+
+    @Test
+    void competingChangesInvalidateOnlyTheOldConnectionAndCannotRestoreOldCredentials() {
+        Account account = register();
+        var repository = new DatabaseSessionRepository(database.getDataSource(), database.getDbExecutor(), true);
+        var sessions = new io.github.touchfalls.authsecured.application.SessionService(repository, true, 30);
+        var original = sessions.createSession(account.getId(), account.getUuid(), new byte[]{1}, "server",
+                account.getPasswordChangedAt()).join();
+        sessions.bind(original);
+        var stale = new ArrayList<Session>();
+        sessions.checkOnlineCredentials(stale::add).join();
+        assertTrue(stale.isEmpty());
+
+        Instant now = account.getPasswordChangedAt().plusSeconds(1);
+        var first = accounts.updatePasswordHash(account.getId(), "hash", "one", now, null);
+        var second = accounts.updatePasswordHash(account.getId(), "hash", "two", now, null);
+        assertNotEquals(first.join().updated(), second.join().updated());
+        assertFalse(accounts.resetFailedAttemptsAtomic(account.getId(), account.getPasswordChangedAt(), now).join());
+        assertThrows(java.util.concurrent.CompletionException.class, () -> sessions.createSession(
+                account.getId(), account.getUuid(), new byte[]{1}, "server", account.getPasswordChangedAt()).join());
+        assertEquals(0, sessions.countActiveSessions(account.getUuid()).join());
+        sessions.checkOnlineCredentials(stale::add).join();
+        assertEquals(List.of(original), stale);
+
+        var fresh = sessions.createSession(account.getId(), account.getUuid(), new byte[]{1}, "server", now).join();
+        sessions.bind(fresh);
+        assertFalse(sessions.unbindIfCurrent(original));
+        assertTrue(accounts.delete(account.getId()).join());
+        sessions.checkOnlineCredentials(stale::add).join();
+        assertEquals(List.of(original, fresh), stale);
+        assertTrue(sessions.unbindIfCurrent(fresh));
+    }
+
+    @Test
+    void concurrentRecoveryAndChangeCannotBothCommit() {
+        var account = register();
+        var now = account.getPasswordChangedAt().plusSeconds(1);
+        var change = accounts.updatePasswordHash(account.getId(), "hash", "changed", now, null);
+        var reset = accounts.updatePasswordHash(account.getId(), "hash", "temporary", now, now.plusSeconds(600));
+        assertNotEquals(change.join().updated(), reset.join().updated());
+        var saved = accounts.findByUuid(account.getUuid()).join().orElseThrow();
+        assertEquals(reset.join().updated(), saved.isPasswordChangeRequired());
+        assertEquals(reset.join().updated() ? "temporary" : "changed", saved.getPasswordHash());
+    }
+
+    @Test
+    void revokeSavedSessionsPreservesSessionsInsertedAfterTheSnapshotDespiteClockSkew() {
+        Account account = register();
+        var sessions = new DatabaseSessionRepository(database.getDataSource(), database.getDbExecutor(), true);
+        Instant now = Instant.now();
+        UUID playerUuid = account.getUuid();
+        byte[] firstAddress = {1};
+        byte[] laterAddress = {3};
+        Session fastClock = Session.create(account.getId(), playerUuid, firstAddress, "s1", now.plusSeconds(30), 600);
+        Session sameClock = Session.create(account.getId(), playerUuid, new byte[]{2}, "s2", now, 600);
+        Session slowClock = Session.create(account.getId(), playerUuid, laterAddress, "s3", now.minusSeconds(30), 600);
+        sessions.save(fastClock).join();
+        sessions.save(sameClock).join();
+        var knownSessions = sessions.findSavedSessionIds(playerUuid).join();
+        assertEquals(Set.of(fastClock.getId(), sameClock.getId()), knownSessions);
+        var candidate = sessions.findRestorableByPlayerUuid(playerUuid, firstAddress).join().orElseThrow();
+        assertTrue(sessions.isRestorable(candidate).join());
+        sessions.save(slowClock).join();
+
+        assertEquals(Optional.of(account.getId()), sessions.revokeSavedSessions(playerUuid, knownSessions).join());
+        assertEquals(Optional.empty(), sessions.revokeSavedSessions(playerUuid, knownSessions).join());
+        assertEquals(1, sessions.countActiveByPlayerUuid(playerUuid).join());
+        assertFalse(sessions.isRestorable(candidate).join());
+        assertTrue(sessions.findRestorableByPlayerUuid(playerUuid, firstAddress).join().isEmpty());
+        var restored = sessions.findRestorableByPlayerUuid(playerUuid, laterAddress).join().orElseThrow();
+        assertEquals(slowClock.getId(), restored.getId());
+        assertTrue(sessions.isRestorable(restored).join());
+    }
+
+    @Test
+    void deletingOldPrimaryKeyCascadesItsSessionsAndPreservesRecreatedAccountWithSameUuid() {
+        UUID sharedUuid = UUID.randomUUID();
+        String name = "pk" + sharedUuid.toString().replace("-", "").substring(0, 12);
+        var sessions = new DatabaseSessionRepository(database.getDataSource(), database.getDbExecutor(), true);
+
+        Account first = accounts.save(Account.createNew(sharedUuid, name, name, "hash1"), new byte[]{1}).join();
+        Session firstSession = Session.create(first.getId(), sharedUuid, new byte[]{1}, "s1", 600);
+        sessions.save(firstSession).join();
+        assertEquals(1, sessions.countActiveByPlayerUuid(sharedUuid).join());
+
+        // Cascade delete of the original account removes its sessions.
+        assertTrue(accounts.delete(first.getId()).join());
+        assertEquals(0, sessions.countActiveByPlayerUuid(sharedUuid).join());
+
+        // Recreate account with the SAME UUID and save a fresh session.
+        Account recreated = accounts.save(Account.createNew(sharedUuid, name, name, "hash2"), new byte[]{1}).join();
+        assertNotEquals(first.getId(), recreated.getId());
+        Session secondSession = Session.create(recreated.getId(), sharedUuid, new byte[]{1}, "s1", 600);
+        sessions.save(secondSession).join();
+
+        // Stale delete targeting first.getId() must not remove the recreated account or its session.
+        assertFalse(accounts.delete(first.getId()).join());
+        assertEquals(recreated.getId(), accounts.findByUuid(sharedUuid).join().orElseThrow().getId());
+        assertEquals(1, sessions.countActiveByPlayerUuid(sharedUuid).join());
+        assertEquals(secondSession.getId(), sessions.findActiveByPlayerUuid(sharedUuid).join().orElseThrow().getId());
+    }
+
+    @Test
+    void findRevokedSessionIdsAndCheckOnlineCredentialsDetectRemoteRevocationOnly() {
+        Account account = register();
+        var sessions = new DatabaseSessionRepository(database.getDataSource(), database.getDbExecutor(), true);
+        Instant now = Instant.now();
+        Session active = new Session(UUID.randomUUID(), account.getId(), account.getUuid(), new byte[]{1}, "s1",
+                now.minusSeconds(30), now.plusSeconds(600), null, account.getPasswordChangedAt(), 0);
+        Session expired = new Session(UUID.randomUUID(), account.getId(), account.getUuid(), new byte[]{1}, "s2",
+                now.minusSeconds(120), now.minusSeconds(60), null, account.getPasswordChangedAt(), 0);
+        Session local = new Session(UUID.randomUUID(), account.getId(), account.getUuid(), new byte[]{1}, "s3",
+                now.minusSeconds(10), now.plusSeconds(600), null, account.getPasswordChangedAt(), 0);
+        sessions.save(active).join();
+        sessions.save(expired).join();
+        sessions.save(local).join();
+
+        assertTrue(sessions.isRestorable(active).join());
+        Session wrongAccount = new Session(active.getId(), account.getId() + 999_999L, account.getUuid(), new byte[]{1}, "s1",
+                active.getCreatedAt(), active.getExpiresAt(), null, account.getPasswordChangedAt(), 0);
+        assertFalse(sessions.isRestorable(wrongAccount).join());
+
+        assertEquals(Optional.of(account.getId()),
+                sessions.revokeSavedSessionsByAccount(account.getId(), Set.of(active.getId(), local.getId())).join());
+        assertEquals(Set.of(active.getId(), local.getId()),
+                sessions.findRevokedSessionIds(List.of(active.getId(), expired.getId(), local.getId())).join());
+
+        var service = new io.github.touchfalls.authsecured.application.SessionService(sessions, true, true, 600, true);
+        service.bind(active);
+        List<Session> stale = new ArrayList<>();
+        service.checkOnlineCredentials(stale::add).join();
+        assertEquals(List.of(active), stale);
+
+        stale.clear();
+        service.bind(expired);
+        service.checkOnlineCredentials(stale::add).join();
+        assertTrue(stale.isEmpty());
+
+        service.bind(local.withRevokedAt(now));
+        service.checkOnlineCredentials(stale::add).join();
+        assertTrue(stale.isEmpty());
+    }
+
+    @Test
+    void accountScopedRevocationPreservesRecreatedAccountWithSameUuid() {
+        UUID sharedUuid = UUID.randomUUID();
+        String name = "ac" + sharedUuid.toString().replace("-", "").substring(0, 12);
+        var sessions = new DatabaseSessionRepository(database.getDataSource(), database.getDbExecutor(), true);
+
+        Account first = accounts.save(Account.createNew(sharedUuid, name, name, "hash1"), new byte[]{1}).join();
+        Session firstSession = Session.create(first.getId(), sharedUuid, new byte[]{1}, "s1", 600);
+        sessions.save(firstSession).join();
+
+        assertTrue(accounts.delete(first.getId()).join());
+        Account recreated = accounts.save(Account.createNew(sharedUuid, name, name, "hash2"), new byte[]{1}).join();
+        Session secondSession = Session.create(recreated.getId(), sharedUuid, new byte[]{1}, "s1", 600);
+        sessions.save(secondSession).join();
+
+        assertTrue(sessions.findSavedSessionIdsByAccount(first.getId()).join().isEmpty());
+        assertEquals(Optional.empty(), sessions.revokeSavedSessionsByAccount(
+                first.getId(), Set.of(firstSession.getId(), secondSession.getId())).join());
+        assertEquals(Set.of(secondSession.getId()), sessions.findSavedSessionIdsByAccount(recreated.getId()).join());
+        assertEquals(secondSession.getId(),
+                sessions.findRestorableByPlayerUuid(sharedUuid, new byte[]{1}).join().orElseThrow().getId());
+    }
+
+    @Test
+    void findRestorableWithExcludedIdsSkipsPendingSessionAndPreservesIpAndStatusChecks() throws Exception {
+        Account account = register();
+        var sessions = new DatabaseSessionRepository(database.getDataSource(), database.getDbExecutor(), true);
+        byte[] ip = {6, 6};
+        Instant now = Instant.now();
+        Session olderValid = new Session(UUID.randomUUID(), account.getId(), account.getUuid(), ip, "s-slow",
+                now.minusSeconds(60), now.plusSeconds(600), null);
+        Session newerPending = new Session(UUID.randomUUID(), account.getId(), account.getUuid(), ip, "s-fast",
+                now.plusSeconds(60), now.plusSeconds(600), null);
+        sessions.save(olderValid).join();
+        sessions.save(newerPending).join();
+
+        assertEquals(newerPending.getId(),
+                sessions.findRestorableByPlayerUuid(account.getUuid(), ip).join().orElseThrow().getId());
+        assertEquals(olderValid.getId(),
+                sessions.findRestorableByPlayerUuid(account.getUuid(), ip, Set.of(newerPending.getId())).join().orElseThrow().getId());
+        assertTrue(sessions.findRestorableByPlayerUuid(account.getUuid(), new byte[]{9, 9}, Set.of(newerPending.getId())).join().isEmpty());
+
+        try (var conn = database.getDataSource().getConnection();
+             var stmt = conn.prepareStatement("UPDATE accounts SET status = ?, locked_until = ? WHERE id = ?")) {
+            stmt.setString(1, "SUSPENDED");
+            stmt.setTimestamp(2, null);
+            stmt.setLong(3, account.getId());
+            stmt.executeUpdate();
+        }
+        assertTrue(sessions.findRestorableByPlayerUuid(account.getUuid(), ip, Set.of(newerPending.getId())).join().isEmpty());
+    }
+
+    @Test
+    void deleteExpiredRetainsRecentRevokedTombstonesAndPurgesOldOnes() {
+        Account account = register();
+        var sessions = new DatabaseSessionRepository(database.getDataSource(), database.getDbExecutor(), true);
+        Instant now = Instant.now();
+        Session recentRevoked = new Session(UUID.randomUUID(), account.getId(), account.getUuid(), new byte[]{1}, "s1",
+                now.minusSeconds(30), now.minusSeconds(1), now.minusSeconds(10));
+        Session oldRevoked = new Session(UUID.randomUUID(), account.getId(), account.getUuid(), new byte[]{1}, "s1",
+                now.minusSeconds(900), now.plusSeconds(600), now.minusSeconds(600));
+        Session expired = new Session(UUID.randomUUID(), account.getId(), account.getUuid(), new byte[]{1}, "s1",
+                now.minusSeconds(120), now.minusSeconds(60), null);
+        sessions.save(recentRevoked).join();
+        sessions.save(oldRevoked).join();
+        sessions.save(expired).join();
+
+        sessions.deleteExpired().join();
+
+        assertEquals(Set.of(recentRevoked.getId()),
+                sessions.findRevokedSessionIds(List.of(recentRevoked.getId(), oldRevoked.getId(), expired.getId())).join());
     }
 }

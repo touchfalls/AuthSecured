@@ -1,11 +1,16 @@
 package io.github.touchfalls.authsecured.fabric.command;
 
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.permissions.Permission;
 import net.minecraft.server.permissions.Permissions;
 
 final class FabricPermissionChecker {
     private FabricPermissionChecker() {}
+
+    static CommandSourceStack currentPlayerSource(ServerPlayer player) {
+        return player.createCommandSourceStack();
+    }
 
     static boolean hasPermission(CommandSourceStack source, int level) {
         int boundedLevel = Math.max(0, Math.min(level, 4));

@@ -2,6 +2,7 @@ package io.github.touchfalls.authsecured.bootstrap;
 
 import io.github.touchfalls.authsecured.application.SecurityService;
 import io.github.touchfalls.authsecured.application.SessionService;
+import io.github.touchfalls.authsecured.domain.security.SecurityEventType;
 import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import io.github.touchfalls.authsecured.ports.SessionRepository;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
@@ -82,8 +84,10 @@ class MaintenanceServiceTest {
         when(repository.extendActive(any(), any())).thenReturn(CompletableFuture.completedFuture(null));
         SessionService sessions = new SessionService(repository, true, true, 1_800, true);
         sessions.setExtendWhileOnline(true);
+        UUID uuid = UUID.randomUUID();
+        sessions.bind(io.github.touchfalls.authsecured.domain.session.Session.create(1L, uuid, "server", 1800));
         try (var service = new MaintenanceService(sessions, mock(SecurityService.class),
-                mock(PlatformLogger.class), 60, 30, () -> Set.of(UUID.randomUUID()))) {
+                mock(PlatformLogger.class), 60, 30, () -> Set.of(uuid))) {
             service.refreshSessionsIfDue(1_000L).join();
             sessions.setTimeoutSeconds(4);
             service.refreshSessionsIfDue(3_000L).join();
@@ -133,6 +137,56 @@ class MaintenanceServiceTest {
             service.configure(60, 30);
             service.runIfDue(61000).join();
             verify(sessions, times(2)).cleanupExpiredSessions();
+        }
+    }
+
+    @Test
+    void remoteChecksDoNotOverlapAndRetryAfterFailure() {
+        var sessions = mock(SessionService.class);
+        var security = mock(SecurityService.class);
+        var pending = new CompletableFuture<Void>();
+        when(sessions.checkOnlineCredentials(any())).thenReturn(pending);
+        when(sessions.cleanupExpiredSessions()).thenReturn(CompletableFuture.completedFuture(null));
+        when(security.purgeAuditLogs(30, 30)).thenReturn(CompletableFuture.completedFuture(null));
+        try (var service = new MaintenanceService(sessions, security, mock(PlatformLogger.class),
+                3600, 30, Set::of, ignored -> fail())) {
+            service.runIfDue(1000).join();
+            service.runIfDue(3000).join();
+            verify(sessions).checkOnlineCredentials(any());
+            pending.completeExceptionally(new IllegalStateException("offline"));
+            service.runIfDue(3100).join();
+            service.runIfDue(3200).join();
+            verify(sessions, times(2)).checkOnlineCredentials(any());
+        }
+    }
+
+    @Test
+    void retriesPendingRevocationsEveryTwoSecondsAndAuditsSuccess() {
+        var sessions = mock(SessionService.class);
+        var security = mock(SecurityService.class);
+        when(sessions.cleanupExpiredSessions()).thenReturn(CompletableFuture.completedFuture(null));
+        when(security.purgeAuditLogs(30, 30)).thenReturn(CompletableFuture.completedFuture(null));
+        when(security.logSecurityEvent(any(), any(), any(), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        doAnswer(invocation -> {
+            Consumer<Long> callback = invocation.getArgument(0);
+            callback.accept(42L);
+            return null;
+        }).when(sessions).retryPendingRevocations(any());
+
+        try (var service = new MaintenanceService(sessions, security, mock(PlatformLogger.class), 3600, 30)) {
+            service.runIfDue(1_000L).join();
+            service.runIfDue(2_999L).join();
+            verify(sessions, times(1)).retryPendingRevocations(any());
+            verify(security, times(1)).logSecurityEvent(42L, SecurityEventType.SESSION_REVOKED, null, "{}");
+
+            service.runIfDue(3_000L).join();
+            verify(sessions, times(2)).retryPendingRevocations(any());
+            verify(security, times(2)).logSecurityEvent(42L, SecurityEventType.SESSION_REVOKED, null, "{}");
+
+            service.close();
+            service.runIfDue(10_000L).join();
+            verify(sessions, times(2)).retryPendingRevocations(any());
         }
     }
 }

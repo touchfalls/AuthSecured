@@ -35,6 +35,10 @@ public interface PaperScheduler {
     /** Runs the task right away if this thread owns the player, otherwise like {@link #schedule(Player, Runnable)}. */
     void runOrSchedule(Player player, Runnable task);
 
+    default void runOrSchedule(Player player, Runnable task, Runnable retired) {
+        runOrSchedule(player, task);
+    }
+
     /** Runs a task that belongs to no single player next tick on the server or global region thread. */
     void scheduleGlobal(Runnable task);
 

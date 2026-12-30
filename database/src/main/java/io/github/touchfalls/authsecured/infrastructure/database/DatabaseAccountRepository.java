@@ -89,7 +89,7 @@ public class DatabaseAccountRepository implements AccountRepository {
                 stmt.setObject(9, DatabaseTasks.timestamp(postgres, account.getUpdatedAt()));
                 stmt.setObject(10, DatabaseTasks.timestamp(postgres, account.getLastLoginAt()));
                 stmt.setObject(11, DatabaseTasks.timestamp(postgres, account.getPasswordChangedAt()));
-                stmt.setBoolean(12, account.isPasswordChangeRequiredFlag());
+                stmt.setBoolean(12, account.isPasswordChangeRequired());
                 stmt.setObject(13, DatabaseTasks.timestamp(postgres, account.getTemporaryPasswordExpiresAt()));
                 stmt.setBytes(14, registrationIpHash);
 
@@ -104,7 +104,7 @@ public class DatabaseAccountRepository implements AccountRepository {
                                 account.getStatus(), account.getFailedLoginAttempts(),
                                 account.getLockedUntil(), account.getCreatedAt(),
                                 account.getUpdatedAt(), account.getLastLoginAt(),
-                                account.getPasswordChangedAt(), account.isPasswordChangeRequiredFlag(),
+                                account.getPasswordChangedAt(), account.isPasswordChangeRequired(),
                                 account.getTemporaryPasswordExpiresAt());
                     }
                 });
@@ -118,19 +118,57 @@ public class DatabaseAccountRepository implements AccountRepository {
     }
 
     @Override
-    public CompletableFuture<Boolean> updatePasswordHash(Long accountId, String newPasswordHash, Instant now) {
+    public CompletableFuture<PasswordUpdate> updatePasswordHash(Long accountId, String expectedHash, String newHash,
+                                                                Instant now, Instant temporaryExpiry) {
+        boolean recovery = temporaryExpiry != null;
         return DatabaseTasks.supplyAsync(() -> {
-            String sql = "UPDATE accounts SET password_hash = ?, password_changed_at = ?, updated_at = ?, "
-                    + "password_change_required = FALSE, temporary_password_expires_at = NULL WHERE id = ?";
-            try (Connection conn = dataSource.getConnection();
-                 PreparedStatement stmt = conn.prepareStatement(sql)) {
-                stmt.setString(1, newPasswordHash);
-                stmt.setObject(2, DatabaseTasks.timestamp(postgres, now));
-                stmt.setObject(3, DatabaseTasks.timestamp(postgres, now));
-                stmt.setLong(4, accountId);
-                return stmt.executeUpdate() > 0;
+            try (Connection conn = dataSource.getConnection()) {
+                return DatabaseTasks.transaction(conn, () -> {
+                    boolean disabled = false;
+                    if (recovery) {
+                        try (PreparedStatement read = conn.prepareStatement(
+                                "SELECT totp_enabled FROM accounts WHERE id = ?" + (postgres ? " FOR UPDATE" : ""))) {
+                            read.setLong(1, accountId);
+                            try (ResultSet rs = read.executeQuery()) {
+                                disabled = rs.next() && rs.getBoolean(1);
+                            }
+                        }
+                    }
+                    String sql = "UPDATE accounts SET password_hash = ?, password_changed_at = ?, updated_at = ?, "
+                            + "password_change_required = ?, temporary_password_expires_at = ?, "
+                            + "failed_login_attempts = 0, last_failed_at_ms = NULL, status = 'ACTIVE', locked_until = NULL, "
+                            + (recovery ? "totp_enabled = FALSE, totp_secret = NULL, totp_last_step = 0, totp_backup_codes = NULL "
+                                        : "last_login_at = ? ")
+                            + "WHERE id = ? AND password_hash = ?"
+                            + (recovery ? "" : " AND (status = 'ACTIVE' OR (status = 'LOCKED' AND locked_until <= ?))"
+                                    + " AND (NOT password_change_required OR temporary_password_expires_at > ?)");
+                    try (PreparedStatement update = conn.prepareStatement(sql)) {
+                        Object timestamp = DatabaseTasks.timestamp(postgres, now);
+                        update.setString(1, newHash);
+                        update.setObject(2, timestamp);
+                        update.setObject(3, timestamp);
+                        update.setBoolean(4, recovery);
+                        update.setObject(5, DatabaseTasks.timestamp(postgres, temporaryExpiry));
+                        int i = 6;
+                        if (!recovery) update.setObject(i++, timestamp);
+                        update.setLong(i++, accountId);
+                        update.setString(i++, expectedHash);
+                        if (!recovery) {
+                            update.setObject(i++, timestamp);
+                            update.setObject(i, timestamp);
+                        }
+                        if (update.executeUpdate() == 0) return new PasswordUpdate(false, false);
+                    }
+                    try (PreparedStatement revoke = conn.prepareStatement(
+                            "UPDATE sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL")) {
+                        revoke.setObject(1, DatabaseTasks.timestamp(postgres, now));
+                        revoke.setLong(2, accountId);
+                        revoke.executeUpdate();
+                    }
+                    return new PasswordUpdate(true, disabled);
+                });
             } catch (SQLException e) {
-                throw new RuntimeException("Error updating password hash", e);
+                throw new IllegalStateException("Error replacing account credentials", e);
             }
         }, executor);
     }
@@ -170,26 +208,6 @@ public class DatabaseAccountRepository implements AccountRepository {
     }
 
     @Override
-    public CompletableFuture<Boolean> setTemporaryPassword(Long accountId, String passwordHash, Instant expiresAt, Instant now) {
-        return DatabaseTasks.supplyAsync(() -> {
-            String sql = "UPDATE accounts SET password_hash = ?, password_change_required = TRUE, "
-                    + "temporary_password_expires_at = ?, password_changed_at = ?, updated_at = ?, "
-                    + "status = 'ACTIVE', locked_until = NULL, failed_login_attempts = 0, last_failed_at_ms = NULL WHERE id = ?";
-            try (Connection conn = dataSource.getConnection();
-                 PreparedStatement stmt = conn.prepareStatement(sql)) {
-                stmt.setString(1, passwordHash);
-                stmt.setObject(2, DatabaseTasks.timestamp(postgres, expiresAt));
-                stmt.setObject(3, DatabaseTasks.timestamp(postgres, now));
-                stmt.setObject(4, DatabaseTasks.timestamp(postgres, now));
-                stmt.setLong(5, accountId);
-                return stmt.executeUpdate() > 0;
-            } catch (SQLException e) {
-                throw new RuntimeException("Error setting temporary password", e);
-            }
-        }, executor);
-    }
-
-    @Override
     public CompletableFuture<Integer> incrementFailedAttemptsAtomic(Long accountId, int maxAttempts,
                                                                      long lockSeconds, long windowSeconds, Instant now) {
         return DatabaseTasks.supplyAsync(() -> FailedAttempts.increment(dataSource, postgres, accountId,
@@ -224,16 +242,19 @@ public class DatabaseAccountRepository implements AccountRepository {
     }
 
     @Override
-    public CompletableFuture<Boolean> resetFailedAttemptsAtomic(Long accountId, Instant now) {
+    public CompletableFuture<Boolean> resetFailedAttemptsAtomic(Long accountId, Instant passwordChangedAt, Instant now) {
         return DatabaseTasks.supplyAsync(() -> {
             String sql = "UPDATE accounts SET failed_login_attempts = 0, last_failed_at_ms = NULL, locked_until = NULL, "
                     + "status = CASE WHEN status = 'LOCKED' THEN 'ACTIVE' ELSE status END, "
-                    + "last_login_at = ?, updated_at = ? WHERE id = ?";
+                    + "last_login_at = ?, updated_at = ? WHERE id = ? AND password_changed_at = ?"
+                    + " AND (status = 'ACTIVE' OR (status = 'LOCKED' AND locked_until <= ?))";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
                 stmt.setObject(1, DatabaseTasks.timestamp(postgres, now));
                 stmt.setObject(2, DatabaseTasks.timestamp(postgres, now));
                 stmt.setLong(3, accountId);
+                stmt.setObject(4, DatabaseTasks.timestamp(postgres, passwordChangedAt));
+                stmt.setObject(5, DatabaseTasks.timestamp(postgres, now));
                 return stmt.executeUpdate() > 0;
             } catch (SQLException e) {
                 throw new RuntimeException("Error atomically resetting failed attempts", e);
@@ -242,12 +263,12 @@ public class DatabaseAccountRepository implements AccountRepository {
     }
 
     @Override
-    public CompletableFuture<Boolean> delete(UUID uuid) {
+    public CompletableFuture<Boolean> delete(Long accountId) {
         return DatabaseTasks.supplyAsync(() -> {
-            String sql = "DELETE FROM accounts WHERE uuid = ?";
+            String sql = "DELETE FROM accounts WHERE id = ?";
             try (Connection conn = dataSource.getConnection();
                  PreparedStatement stmt = conn.prepareStatement(sql)) {
-                stmt.setObject(1, postgres ? uuid : uuid.toString());
+                stmt.setLong(1, accountId);
                 return stmt.executeUpdate() > 0;
             } catch (SQLException e) {
                 throw new RuntimeException("Error deleting account", e);

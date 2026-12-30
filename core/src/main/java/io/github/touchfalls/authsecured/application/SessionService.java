@@ -1,18 +1,28 @@
 package io.github.touchfalls.authsecured.application;
 
+import io.github.touchfalls.authsecured.domain.account.Account;
 import io.github.touchfalls.authsecured.domain.session.Session;
 import io.github.touchfalls.authsecured.ports.SessionRepository;
 
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Objects;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.HashSet;
+import java.util.HashMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 public class SessionService {
 
@@ -22,7 +32,65 @@ public class SessionService {
     private final AtomicLong timeoutSeconds;
     private final boolean verifyIp;
     private volatile boolean extendWhileOnline;
+    private final Map<UUID, Session> online = new ConcurrentHashMap<>();
     private final Map<UUID, Session> volatileSessions = new ConcurrentHashMap<>();
+
+    private static final Object ANY_ACCOUNT = new Object();
+
+    private final Map<UUID, Object> operationGenerations = new ConcurrentHashMap<>();
+    // shortcut: unbounded in-memory map during DB outages (only failed logouts/revokes enter it and retry clears them), add a durable spool if outages span thousands of distinct logouts.
+    private final Map<UUID, Map<Object, PendingRevocation>> pendingRevocations = new ConcurrentHashMap<>();
+    private final Map<WriteKey, SessionWrites> sessionWrites = new HashMap<>();
+    private record WriteKey(UUID playerUuid, Object accountScope) { }
+    private record SessionWrites(Set<UUID> ids, CompletableFuture<Void> complete) { }
+    private static final class PendingRevocation {
+        private final Long accountId;
+        private volatile Set<UUID> ids;
+        private volatile boolean discovering;
+        private volatile boolean discoveryFailed;
+        private final AtomicBoolean running = new AtomicBoolean(true);
+        private final CompletableFuture<Void> snapshotReady;
+        private final CompletableFuture<Set<UUID>> previousIds;
+
+        PendingRevocation(Long accountId, Set<UUID> ids, PendingRevocation previous) {
+            this.accountId = accountId;
+            this.ids = ids;
+            this.discovering = true;
+            this.snapshotReady = new CompletableFuture<>();
+            previousIds = previous == null ? CompletableFuture.completedFuture(Set.of())
+                    : previous.snapshotReady.thenApply(v -> previous.ids);
+        }
+
+        private PendingRevocation(Long accountId, UUID singleSessionId) {
+            this.accountId = accountId;
+            this.ids = Set.of(singleSessionId);
+            this.discovering = false;
+            this.snapshotReady = CompletableFuture.completedFuture(null);
+            this.previousIds = CompletableFuture.completedFuture(Set.of());
+        }
+
+        static PendingRevocation single(Long accountId, UUID sessionId) {
+            return new PendingRevocation(accountId, sessionId);
+        }
+
+        boolean matchesAccount(Long targetAccountId) {
+            return accountId == null || targetAccountId == null || accountId.equals(targetAccountId);
+        }
+
+        boolean blocks(Session session) {
+            if (!matchesAccount(session.getAccountId())) return false;
+            return discovering || discoveryFailed || ids.contains(session.getId());
+        }
+
+        void discovered(Set<UUID> inherited, Set<UUID> additional, boolean failed) {
+            var combined = new HashSet<>(ids);
+            combined.addAll(inherited);
+            combined.addAll(additional);
+            ids = Set.copyOf(combined);
+            discoveryFailed = failed;
+            discovering = false;
+        }
+    }
 
     public SessionService(SessionRepository sessionRepository, boolean persistent, long timeoutMinutes) {
         this(sessionRepository, true, persistent, timeoutMinutes * 60L, false);
@@ -44,7 +112,34 @@ public class SessionService {
 
     public CompletableFuture<Session> createSession(Long accountId, UUID playerUuid, byte[] ipHash,
                                                     String serverId) {
-        Session session = Session.create(accountId, playerUuid, ipHash, serverId, timeoutSeconds.get());
+        return createSession(accountId, playerUuid, ipHash, serverId, null);
+    }
+
+    public Object currentOperationGeneration(UUID playerUuid) {
+        return playerUuid == null ? null : operationGenerations.computeIfAbsent(playerUuid, ignored -> new Object());
+    }
+
+    public boolean isOperationCurrent(UUID playerUuid, Object generation) {
+        return generation == null || (playerUuid != null && generation == operationGenerations.get(playerUuid));
+    }
+
+    public void invalidateOperationGeneration(UUID playerUuid) {
+        if (playerUuid != null) operationGenerations.remove(playerUuid);
+    }
+
+    public CompletableFuture<Session> createSession(Long accountId, UUID playerUuid, byte[] ipHash,
+                                                    String serverId, Instant passwordChangedAt) {
+        return createSession(accountId, playerUuid, ipHash, serverId, passwordChangedAt, null);
+    }
+
+    public CompletableFuture<Session> createSession(Long accountId, UUID playerUuid, byte[] ipHash,
+                                                    String serverId, Instant passwordChangedAt,
+                                                    Object operationGeneration) {
+        if (!isOperationCurrent(playerUuid, operationGeneration)) {
+            return CompletableFuture.completedFuture(null);
+        }
+        Session session = Session.create(accountId, playerUuid, ipHash, serverId, timeoutSeconds.get())
+                .withCredentials(passwordChangedAt, 0);
         if (!enabled) {
             return CompletableFuture.completedFuture(session);
         }
@@ -52,10 +147,69 @@ public class SessionService {
             return CompletableFuture.completedFuture(session);
         }
         if (!persistent) {
-            volatileSessions.put(playerUuid, session);
+            synchronized (sessionWrites) {
+                if (!isOperationCurrent(playerUuid, operationGeneration)) {
+                    return CompletableFuture.completedFuture(null);
+                }
+                volatileSessions.put(playerUuid, session);
+            }
             return CompletableFuture.completedFuture(session);
         }
-        return sessionRepository.save(session).thenApply(v -> session);
+        return saveInOrder(session, operationGeneration).thenCompose(saved -> {
+            if (!saved) {
+                return CompletableFuture.completedFuture(null);
+            }
+            if (!isOperationCurrent(playerUuid, operationGeneration)) {
+                return revokeCancelledSession(session).thenApply(v -> null);
+            }
+            return observeSavedSessions(session).thenCompose(observed -> {
+                if (!isOperationCurrent(playerUuid, operationGeneration)) {
+                    return revokeCancelledSession(observed).thenApply(v -> null);
+                }
+                return CompletableFuture.completedFuture(observed);
+            });
+        });
+    }
+
+    private CompletableFuture<Boolean> saveInOrder(Session session, Object operationGeneration) {
+        UUID uuid = session.getPlayerUuid();
+        WriteKey key = new WriteKey(uuid, session.getAccountId() != null ? session.getAccountId() : ANY_ACCOUNT);
+        synchronized (sessionWrites) {
+            if (!isOperationCurrent(uuid, operationGeneration)) {
+                return CompletableFuture.completedFuture(false);
+            }
+            CompletableFuture<Void> ready = pendingSnapshotBarrier(uuid, session.getAccountId());
+            CompletableFuture<Boolean> write = ready.thenCompose(v -> {
+                if (!isOperationCurrent(uuid, operationGeneration)) {
+                    return CompletableFuture.completedFuture(false);
+                }
+                return databaseRequest(() -> sessionRepository.save(session)).thenApply(ignored -> true);
+            });
+            CompletableFuture<Void> writeDone = write.thenApply(ignored -> null);
+            var prior = sessionWrites.get(key);
+            var all = prior == null ? writeDone : CompletableFuture.allOf(prior.complete(), writeDone);
+            var ids = prior == null ? new HashSet<UUID>() : new HashSet<>(prior.ids());
+            ids.add(session.getId());
+            var tracked = new SessionWrites(Set.copyOf(ids), all);
+            sessionWrites.put(key, tracked);
+            all.whenComplete((v, error) -> {
+                synchronized (sessionWrites) {
+                    sessionWrites.remove(key, tracked);
+                }
+            });
+            return write;
+        }
+    }
+
+    private CompletableFuture<Void> pendingSnapshotBarrier(UUID uuid, Long accountId) {
+        List<CompletableFuture<Void>> barriers = new ArrayList<>();
+        for (PendingRevocation pending : activePending(uuid)) {
+            if (pending.matchesAccount(accountId) && !pending.snapshotReady.isDone()) {
+                barriers.add(pending.snapshotReady);
+            }
+        }
+        if (barriers.isEmpty()) return CompletableFuture.completedFuture(null);
+        return barriers.size() == 1 ? barriers.get(0) : CompletableFuture.allOf(barriers.toArray(CompletableFuture[]::new));
     }
 
     public CompletableFuture<Boolean> isValidActiveSession(UUID playerUuid) {
@@ -70,10 +224,51 @@ public class SessionService {
         if (!enabled || (verifyIp && (playerIpHash == null || playerIpHash.length == 0))) {
             return CompletableFuture.completedFuture(Optional.empty());
         }
-        CompletableFuture<Optional<Session>> found = persistent
-                ? sessionRepository.findRestorableByPlayerUuid(playerUuid, verifyIp ? playerIpHash : null)
-                : CompletableFuture.completedFuture(Optional.ofNullable(volatileSessions.get(playerUuid)));
-        return found.thenApply(opt -> opt.filter(session -> isValid(session, playerIpHash)));
+        List<PendingRevocation> before = activePending(playerUuid);
+        Set<UUID> excludedIds = new HashSet<>();
+        for (PendingRevocation pending : before) {
+            excludedIds.addAll(pending.ids);
+        }
+        CompletableFuture<Optional<Session>> found;
+        if (!persistent) {
+            found = CompletableFuture.completedFuture(Optional.ofNullable(volatileSessions.get(playerUuid)));
+        } else if (excludedIds.isEmpty()) {
+            found = sessionRepository.findRestorableByPlayerUuid(playerUuid, verifyIp ? playerIpHash : null);
+        } else {
+            found = sessionRepository.findRestorableByPlayerUuid(playerUuid, verifyIp ? playerIpHash : null, Set.copyOf(excludedIds));
+        }
+        return found.thenApply(opt -> opt.filter(session -> !isBlocked(before, session)
+                && canRestoreLocally(session) && isValid(session, playerIpHash)));
+    }
+
+    boolean canRestoreLocally(Session session) {
+        return !isBlocked(activePending(session.getPlayerUuid()), session);
+    }
+
+    private static boolean isBlocked(List<PendingRevocation> pendingList, Session session) {
+        for (PendingRevocation pending : pendingList) {
+            if (pending.blocks(session)) return true;
+        }
+        return false;
+    }
+
+    CompletableFuture<Session> observeSavedSessions(Session session) {
+        return databaseRequest(() -> session.getAccountId() != null
+                ? sessionRepository.findSavedSessionIdsByAccount(session.getAccountId())
+                : sessionRepository.findSavedSessionIds(session.getPlayerUuid()))
+                .thenApply(session::withObservedSavedSessions).exceptionally(error -> session);
+    }
+
+    CompletableFuture<Boolean> confirmRestore(Session session) {
+        if (!canRestoreLocally(session)) return CompletableFuture.completedFuture(false);
+        if (!persistent) {
+            Session saved = volatileSessions.get(session.getPlayerUuid());
+            return CompletableFuture.completedFuture(saved != null && saved.getId().equals(session.getId())
+                    && saved.isValid(Instant.now()));
+        }
+        List<PendingRevocation> before = activePending(session.getPlayerUuid());
+        return sessionRepository.isRestorable(session).thenApply(valid -> valid
+                && !isBlocked(before, session) && canRestoreLocally(session));
     }
 
     public record ActiveSessions(int count, Instant expiresAt) { }
@@ -100,37 +295,210 @@ public class SessionService {
                     ? new ActiveSessions(1, session.getExpiresAt())
                     : new ActiveSessions(0, null));
         }
-        return sessionRepository.countActiveByPlayerUuid(playerUuid).thenCompose(count -> {
-            if (count <= 0) return CompletableFuture.completedFuture(new ActiveSessions(0, null));
-            return sessionRepository.findActiveByPlayerUuid(playerUuid)
-                    .thenApply(opt -> new ActiveSessions(count, opt.map(Session::getExpiresAt).orElse(null)));
+        return sessionRepository.summary(playerUuid).thenApply(row -> new ActiveSessions(row.count(), row.expiresAt()));
+    }
+
+    public void bind(Session session) {
+        online.put(session.getPlayerUuid(), session);
+    }
+
+    public void forget(UUID uuid) {
+        online.remove(uuid);
+    }
+
+    public Instant onlineCredentialTime(UUID uuid) {
+        Session session = uuid == null ? null : online.get(uuid);
+        return session == null ? null : session.getPasswordChangedAt();
+    }
+
+    void passwordChanged(UUID uuid, Long accountId, Instant previous, Instant now) {
+        // Keep monitoring the current player even though the saved session was revoked.
+        online.computeIfPresent(uuid, (key, session) -> Objects.equals(accountId, session.getAccountId())
+                && previous.equals(session.getPasswordChangedAt())
+                ? session.revokedByPasswordChange(now) : session);
+    }
+
+    public void forgetSaved(UUID uuid, Long accountId) {
+        volatileSessions.computeIfPresent(uuid, (key, session) -> accountId.equals(session.getAccountId()) ? null : session);
+    }
+
+    void forgetSaved(Account account) {
+        volatileSessions.computeIfPresent(account.getUuid(), (key, session) ->
+                account.getId().equals(session.getAccountId()) && (session.getPasswordChangedAt() == null
+                        || !session.getPasswordChangedAt().isAfter(account.getPasswordChangedAt())) ? null : session);
+    }
+
+    public void discardSavedSession(Session invalid) {
+        volatileSessions.computeIfPresent(invalid.getPlayerUuid(),
+                (uuid, current) -> current.getId().equals(invalid.getId()) ? null : current);
+    }
+
+    /** Compare a snapshot so a delayed query can never revoke a newer login. */
+    public CompletableFuture<Void> checkOnlineCredentials(java.util.function.Consumer<Session> stale) {
+        var snapshot = java.util.List.copyOf(online.values());
+        if (snapshot.isEmpty()) return CompletableFuture.completedFuture(null);
+        List<Long> accountIds = snapshot.stream().map(Session::getAccountId).filter(Objects::nonNull).distinct().toList();
+        CompletableFuture<Map<Long, Instant>> timesFuture = accountIds.isEmpty()
+                ? CompletableFuture.completedFuture(Map.of())
+                : sessionRepository.credentialTimes(accountIds);
+        List<UUID> activeSessionIds = persistent
+                ? snapshot.stream().filter(s -> s.getRevokedAt() == null).map(Session::getId).toList()
+                : List.of();
+        CompletableFuture<Set<UUID>> revokedFuture = activeSessionIds.isEmpty()
+                ? CompletableFuture.completedFuture(Set.of())
+                : Optional.ofNullable(sessionRepository.findRevokedSessionIds(activeSessionIds))
+                        .orElseGet(() -> CompletableFuture.completedFuture(Set.of()));
+        return timesFuture.thenCombine(revokedFuture, (times, revoked) -> {
+            Set<UUID> revokedIds = revoked == null ? Set.of() : revoked;
+            for (Session session : snapshot) {
+                boolean credentialsStale = session.getPasswordChangedAt() == null
+                        || !session.getPasswordChangedAt().equals(times.get(session.getAccountId()));
+                boolean remotelyRevoked = session.getRevokedAt() == null && revokedIds.contains(session.getId());
+                if (credentialsStale || remotelyRevoked) {
+                    stale.accept(session);
+                }
+            }
+            return null;
         });
     }
 
-    public CompletableFuture<Void> revokeAllSessionsForAccount(Long accountId) {
-        if (accountId == null) return CompletableFuture.completedFuture(null);
-        if (!persistent) {
-            volatileSessions.entrySet().removeIf(entry -> accountId.equals(entry.getValue().getAccountId()));
-            return CompletableFuture.completedFuture(null);
-        }
-        return sessionRepository.revokeAllForAccount(accountId).thenApply(revoked -> null);
+    public boolean unbindIfCurrent(Session session) {
+        return online.remove(session.getPlayerUuid(), session);
     }
 
-    /**
-     * Revokes every session for the account behind this player, not only the most recent
-     * one: a player can have more than one active persistent session (for example from two
-     * different IPs, or a reconnect that outlived an earlier one), and /logout must end all
-     * of them, not leave an older session still valid.
-     */
-    public CompletableFuture<Optional<Long>> revokeActiveSessionForPlayer(UUID playerUuid) {
-        if (!persistent) {
-            return CompletableFuture.completedFuture(Optional.ofNullable(volatileSessions.remove(playerUuid))
-                    .filter(session -> session.isValid(Instant.now())).map(Session::getAccountId));
+    static final class RevocationSnapshotUnavailable extends RuntimeException {
+        RevocationSnapshotUnavailable(Throwable cause) {
+            super(cause);
         }
-        return sessionRepository.findActiveByPlayerUuid(playerUuid)
-                .thenCompose(found -> found.map(session -> sessionRepository.revokeAllForAccount(session.getAccountId())
-                                .thenApply(revoked -> revoked ? Optional.of(session.getAccountId()) : Optional.<Long>empty()))
-                        .orElseGet(() -> CompletableFuture.completedFuture(Optional.empty())));
+    }
+
+    /** Revokes only this cancelled session so an invalidated login never leaves a live row behind. */
+    public CompletableFuture<Void> revokeCancelledSession(Session session) {
+        if (session == null || !enabled) {
+            return CompletableFuture.completedFuture(null);
+        }
+        if (!persistent) {
+            discardSavedSession(session);
+            return CompletableFuture.completedFuture(null);
+        }
+        UUID uuid = session.getPlayerUuid();
+        UUID sessionId = session.getId();
+        PendingRevocation request = putPending(uuid, sessionId,
+                previous -> PendingRevocation.single(session.getAccountId(), sessionId));
+        return revoke(uuid, sessionId, request).handle((ignored, error) -> null);
+    }
+
+    /** Snapshot database IDs once. Retrying a failed write must never select fresh sessions. */
+    public CompletableFuture<Optional<Long>> revokeActiveSessionForPlayer(UUID playerUuid) {
+        Session bound = online.get(playerUuid);
+        if (bound != null) online.replace(playerUuid, bound, bound.withRevokedAt(Instant.now()));
+        Long accountId = bound == null ? null : bound.getAccountId();
+        if (!persistent) {
+            synchronized (sessionWrites) {
+                invalidateOperationGeneration(playerUuid);
+                Session saved = volatileSessions.get(playerUuid);
+                if (saved != null && (accountId == null || accountId.equals(saved.getAccountId()))) {
+                    volatileSessions.remove(playerUuid, saved);
+                    return CompletableFuture.completedFuture(saved.isValid(Instant.now())
+                            ? Optional.ofNullable(saved.getAccountId()) : Optional.empty());
+                }
+            }
+            return CompletableFuture.completedFuture(Optional.empty());
+        }
+        Object scopeKey = accountId != null ? accountId : ANY_ACCOUNT;
+        PendingRevocation request;
+        CompletableFuture<Void> writesBefore;
+        synchronized (sessionWrites) {
+            invalidateOperationGeneration(playerUuid);
+            List<CompletableFuture<Void>> priorCompletions = new ArrayList<>();
+            var known = bound == null ? new HashSet<UUID>() : new HashSet<>(bound.getObservedSavedSessions());
+            for (var entry : sessionWrites.entrySet()) {
+                WriteKey key = entry.getKey();
+                if (!key.playerUuid().equals(playerUuid)) continue;
+                if (accountId == null || key.accountScope() == ANY_ACCOUNT || accountId.equals(key.accountScope())) {
+                    priorCompletions.add(entry.getValue().complete());
+                    known.addAll(entry.getValue().ids());
+                }
+            }
+            writesBefore = priorCompletions.isEmpty()
+                    ? CompletableFuture.completedFuture(null)
+                    : CompletableFuture.allOf(priorCompletions.toArray(CompletableFuture[]::new));
+            Set<UUID> knownSnapshot = Set.copyOf(known);
+            request = putPending(playerUuid, scopeKey,
+                    previous -> new PendingRevocation(accountId, knownSnapshot, previous));
+        }
+        // Earlier saves must be visible to the snapshot. Later saves wait only for discovery.
+        return writesBefore.handle((v, error) -> null).thenCompose(v -> request.previousIds).thenCompose(inherited ->
+                databaseRequest(() -> accountId != null
+                        ? sessionRepository.findSavedSessionIdsByAccount(accountId)
+                        : sessionRepository.findSavedSessionIds(playerUuid)).handle((ids, error) -> {
+                    request.discovered(inherited, error == null && ids != null ? ids : Set.of(), error != null);
+                    request.snapshotReady.complete(null);
+                    if (error != null) {
+                        request.running.set(false);
+                        throw new RevocationSnapshotUnavailable(error);
+                    }
+                    return ids;
+                })).thenCompose(ids -> revoke(playerUuid, scopeKey, request));
+    }
+
+    private CompletableFuture<Optional<Long>> revoke(UUID uuid, Object scopeKey, PendingRevocation request) {
+        return databaseRequest(() -> request.accountId != null
+                ? sessionRepository.revokeSavedSessionsByAccount(request.accountId, request.ids)
+                : sessionRepository.revokeSavedSessions(uuid, request.ids)).whenComplete((id, error) -> {
+            if (error == null) removePending(uuid, scopeKey, request);
+            else request.running.set(false);
+        });
+    }
+
+    private PendingRevocation putPending(UUID uuid, Object key, Function<PendingRevocation, PendingRevocation> factory) {
+        PendingRevocation[] created = new PendingRevocation[1];
+        pendingRevocations.compute(uuid, (u, bucket) -> {
+            Map<Object, PendingRevocation> map = bucket == null ? new ConcurrentHashMap<>() : bucket;
+            created[0] = map.compute(key, (k, previous) -> factory.apply(previous));
+            return map;
+        });
+        return created[0];
+    }
+
+    private void removePending(UUID uuid, Object key, PendingRevocation request) {
+        pendingRevocations.computeIfPresent(uuid, (u, bucket) -> {
+            bucket.remove(key, request);
+            return bucket.isEmpty() ? null : bucket;
+        });
+    }
+
+    private List<PendingRevocation> activePending(UUID uuid) {
+        Map<Object, PendingRevocation> bucket = pendingRevocations.get(uuid);
+        return bucket == null || bucket.isEmpty() ? List.of() : List.copyOf(bucket.values());
+    }
+
+    private static <T> CompletableFuture<T> databaseRequest(Supplier<CompletableFuture<T>> request) {
+        try {
+            CompletableFuture<T> future = request.get();
+            return future == null ? CompletableFuture.failedFuture(new IllegalStateException("Repository returned null")) : future;
+        } catch (RuntimeException error) {
+            return CompletableFuture.failedFuture(error);
+        }
+    }
+
+    public void retryPendingRevocations(Consumer<Long> revoked) {
+        int remaining = 16;
+        for (var outer : pendingRevocations.entrySet()) {
+            UUID uuid = outer.getKey();
+            for (var inner : outer.getValue().entrySet()) {
+                if (remaining <= 0) return;
+                Object scopeKey = inner.getKey();
+                PendingRevocation request = inner.getValue();
+                if (!request.running.get() && outer.getValue().get(scopeKey) == request
+                        && request.running.compareAndSet(false, true)) {
+                    remaining--;
+                    revoke(uuid, scopeKey, request)
+                            .thenAccept(id -> id.ifPresent(revoked))
+                            .exceptionally(ignored -> null);
+                }
+            }
+        }
     }
 
     /**
@@ -146,12 +514,17 @@ public class SessionService {
         if (!persistent) {
             Instant now = Instant.now();
             for (UUID playerUuid : playerUuids) {
+                Session current = online.get(playerUuid);
+                if (current == null) continue;
                 volatileSessions.computeIfPresent(playerUuid, (uuid, session) ->
-                        session.isValid(now) ? session.withExpiresAt(expiresAt) : session);
+                        session.isValid(now) && current.getId().equals(session.getId())
+                                ? session.withExpiresAt(expiresAt) : session);
             }
             return CompletableFuture.completedFuture(null);
         }
-        return sessionRepository.extendActive(List.copyOf(playerUuids), expiresAt);
+        var ids = playerUuids.stream().map(online::get).filter(Objects::nonNull)
+                .filter(session -> session.getRevokedAt() == null).map(Session::getId).toList();
+        return ids.isEmpty() ? CompletableFuture.completedFuture(null) : sessionRepository.extendActive(ids, expiresAt);
     }
 
     public CompletableFuture<Void> cleanupExpiredSessions() {

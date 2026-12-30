@@ -111,4 +111,20 @@ class RedisRateLimitStoreTest {
         assertTrue(store.incrementAndGet("key", 60).isCompletedExceptionally());
         org.mockito.Mockito.verify(pool).getResource();
     }
+
+    @Test
+    void startupOutageBlocksRequiredRedisButOptionalRedisCanRecover() {
+        JedisPool pool = org.mockito.Mockito.mock(JedisPool.class);
+        Jedis jedis = org.mockito.Mockito.mock(Jedis.class);
+        org.mockito.Mockito.when(pool.getResource()).thenThrow(new IllegalStateException("offline"),
+                new IllegalStateException("offline")).thenReturn(jedis);
+        var required = new RedisRateLimitStore(pool, DUMMY_LOGGER, Runnable::run, true);
+        assertThrows(IllegalStateException.class, required::checkStartup);
+        var optional = new RedisRateLimitStore(pool, DUMMY_LOGGER, Runnable::run, false, 0);
+        optional.checkStartup();
+        assertTrue(optional.isDegraded());
+        org.mockito.Mockito.when(jedis.exists("account")).thenReturn(true);
+        assertTrue(optional.isLocked("account").join());
+        assertFalse(optional.isDegraded());
+    }
 }

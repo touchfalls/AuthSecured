@@ -1,5 +1,6 @@
 package io.github.touchfalls.authsecured.ports;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -13,20 +14,25 @@ public interface TotpRepository {
     /** Empty when the account never started setting up an authenticator. */
     CompletableFuture<Optional<State>> find(Long accountId);
 
-    /** Stores a new, not yet enabled secret, replacing an earlier unconfirmed one. */
-    CompletableFuture<Boolean> savePending(Long accountId, byte[] encryptedSecret);
+    /** Replaces an unconfirmed secret only while the expected draft and password revision remain active. */
+    CompletableFuture<Boolean> savePending(Long accountId, byte[] expectedPreviousSecret,
+                                           byte[] encryptedSecret, Instant passwordChangedAt);
 
-    /** Only enables the pending secret verified by the caller, even if another server replaced it. */
-    CompletableFuture<Boolean> enable(Long accountId, byte[] expectedSecret, long usedStep, List<String> backupCodeHashes);
+    /** Only enables the pending secret verified by the caller under the same credential revision. */
+    CompletableFuture<Boolean> enable(Long accountId, byte[] expectedSecret, Instant passwordChangedAt,
+                                      long usedStep, List<String> backupCodeHashes);
 
-    /** Remembers {@code step} as used. False when this step or a later one was already used. */
-    CompletableFuture<Boolean> useStep(Long accountId, byte[] expectedSecret, long step);
+    /** Remembers {@code step} as used under the same secret and credential revision. */
+    CompletableFuture<Boolean> useStep(Long accountId, byte[] expectedSecret, Instant passwordChangedAt, long step);
 
-    /** Removes one backup code. False when the account does not have it, so a code works once. */
-    CompletableFuture<Boolean> consumeBackupCode(Long accountId, String hash);
+    /** Removes one backup code only while the expected secret and credential revision stay active. */
+    CompletableFuture<Boolean> consumeBackupCode(Long accountId, byte[] expectedSecret,
+                                                 Instant passwordChangedAt, String hash);
 
-    /** Replaces backup codes and marks {@code step} as used. False when 2FA is off or {@code step} was already used. */
-    CompletableFuture<Boolean> replaceBackupCodes(Long accountId, byte[] expectedSecret, long step, List<String> backupCodeHashes);
+    /** Replaces backup codes and marks {@code step} as used under the same secret and credential revision. */
+    CompletableFuture<Boolean> replaceBackupCodes(Long accountId, byte[] expectedSecret, Instant passwordChangedAt,
+                                                  long step, List<String> backupCodeHashes);
 
-    CompletableFuture<Boolean> disable(Long accountId);
+    /** Only disables the enabled secret verified by the caller under the same credential revision. */
+    CompletableFuture<Boolean> disable(Long accountId, byte[] expectedSecret, Instant passwordChangedAt);
 }

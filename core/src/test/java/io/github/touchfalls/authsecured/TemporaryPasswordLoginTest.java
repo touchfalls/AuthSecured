@@ -29,7 +29,7 @@ class TemporaryPasswordLoginTest {
         Account account = Account.createNew(uuid, "Player", "player", "temporary-hash");
         account.setTemporaryPassword("temporary-hash", Instant.now().plusSeconds(300));
         when(accounts.findByUuid(uuid)).thenReturn(CompletableFuture.completedFuture(Optional.of(account)));
-        when(accounts.resetFailedAttemptsAtomic(eq(account.getId()), any(Instant.class)))
+        when(accounts.resetFailedAttemptsAtomic(eq(account.getId()), any(), any(Instant.class)))
                 .thenReturn(CompletableFuture.completedFuture(true));
         when(passwords.verifyPasswordAsync(any(char[].class), eq("temporary-hash")))
                 .thenReturn(CompletableFuture.completedFuture(true));
@@ -39,7 +39,7 @@ class TemporaryPasswordLoginTest {
 
         assertEquals(AuthResult.PASSWORD_CHANGE_REQUIRED,
                 service.login(uuid, "Player", "temporary".toCharArray(), new byte[]{1}).join());
-        verify(sessions, never()).createSession(anyLong(), any(), any(), anyString());
+        verify(sessions, never()).createSession(anyLong(), any(), any(), anyString(), any());
     }
 
     @Test

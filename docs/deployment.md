@@ -46,7 +46,29 @@ network, give every backend the same PostgreSQL database and the same
 set `session.extend-while-online: true`. A server switch is a new connection to
 another backend, which then accepts the shared session; with the extension
 enabled that session stays valid however long the player has been online, and
-`session.timeout-seconds` counts from when they leave the network.
+`session.timeout-seconds` counts from when they leave the network. Only the session
+used by the current connection is extended. Other saved sessions keep their own expiry.
+
+Each PostgreSQL backend checks online accounts in a single batch every two seconds.
+A password change, administrative reset or account deletion on another backend
+ends the old authorization on the next successful check. If PostgreSQL is unreachable,
+remote changes take effect after connectivity returns.
+
+### Deferred Session Revocation During Database Outages
+
+`/logout` ends local authorization immediately. Both commands stop renewing
+the affected bound session and revoke saved session IDs from a database snapshot.
+Backends can have different clocks without changing which IDs are revoked.
+
+- If the write fails, local auto-restore of the affected IDs is blocked.
+  Maintenance retries those IDs without selecting sessions created later.
+- If the initial read fails, local auto-restore waits for the retry. The server
+  retries only IDs it observed at login or session restore, including local
+  writes still in progress at the request. Unobserved sessions can remain active. Run
+  `/sessions revoke` once the database is available to revoke all currently
+  saved sessions.
+- Deferred requests live in memory. A restart loses the pending retry and
+  other backends cannot see the revocation before it commits to shared PostgreSQL.
 
 ## Fabric Behind Velocity (`FabricProxy-Lite`)
 

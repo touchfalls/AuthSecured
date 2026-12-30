@@ -4,7 +4,6 @@ import io.github.touchfalls.authsecured.logging.SensitiveCommandLogFilter;
 import java.util.Set;
 import com.mojang.brigadier.tree.RootCommandNode;
 import io.github.touchfalls.authsecured.bootstrap.DependencyContainer;
-import io.github.touchfalls.authsecured.domain.auth.AuthResult;
 import io.github.touchfalls.authsecured.bootstrap.MaintenanceService;
 import io.github.touchfalls.authsecured.fabric.adapter.FabricAuthPlatform;
 import io.github.touchfalls.authsecured.fabric.adapter.FabricLogger;
@@ -137,31 +136,8 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
             }
             current.getAuthenticationTimeoutService().start(uuid);
             byte[] ipHash = current.getIpHashService().hashIp(address);
-            current.getAuthService().restoreSession(uuid, player.getName().getString(), ipHash)
-                    .thenCompose(result -> {
-                        if (result == AuthResult.SUCCESS || result == AuthResult.SUCCESS_NEW_ADDRESS) {
-                            runForCurrentConnection(uuid, connectionId, () -> {
-                                restrictionAdapter.setPlayerAuthenticated(uuid);
-                                current.getAuthenticationTimeoutService().clear(uuid);
-                                platform.sendMessage(uuid, message(uuid, "messages.session-restored",
-                                        "§aSession restored automatically!"));
-                                if (result == AuthResult.SUCCESS_NEW_ADDRESS) {
-                                    platform.sendMessage(uuid, message(uuid, "messages.login-new-address", "§eLogin from a new address."));
-                                }
-                            });
-                            return java.util.concurrent.CompletableFuture.completedFuture(null);
-                        }
-                        return current.getAuthService().isRegistered(uuid).thenAccept(registered ->
-                                runForCurrentConnection(uuid, connectionId, () -> platform.sendMessage(uuid, message(uuid,
-                                        registered ? "messages.login-prompt" : "messages.register-prompt",
-                                        registered
-                                                ? "§ePlease log in using /login <password>"
-                                                : "§ePlease register using /register <password> <confirmPassword>"))));
-                    })
-                    .exceptionally(throwable -> {
-                        LOGGER.error("Failed to establish authentication state for {}", player.getName().getString(), throwable);
-                        return null;
-                    });
+            current.getCommandExecutor().restoreOnJoin(uuid, player.getName().getString(), ipHash,
+                    task -> runForCurrentConnection(uuid, connectionId, task));
         });
 
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
@@ -179,6 +155,7 @@ public final class AuthSecuredFabricMod implements DedicatedServerModInitializer
                                 return null;
                             });
                 }
+                currentContainer.getSessionService().forget(uuid);
             }
             restrictionAdapter.removePlayer(uuid);
             playerAddresses.remove(uuid);

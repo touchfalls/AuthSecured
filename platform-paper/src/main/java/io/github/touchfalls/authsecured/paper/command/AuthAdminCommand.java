@@ -200,26 +200,101 @@ public final class AuthAdminCommand implements TabExecutor {
                             + "the password without writing it to the server log."));
             return;
         }
+        if (player.getName().equalsIgnoreCase(args[1])) {
+            sender.sendMessage(message(sender, "messages.admin-reset-self", "&cUse /changepassword for your own account."));
+            return;
+        }
         operations.issueTemporaryPassword(args[1], actor(sender)).whenComplete((reset, error) -> {
-            Runnable cleanup = () -> { if (reset != null) reset.destroy(); };
-            try {
-                scheduler.schedule(player, () -> {
-                    if (error != null) {
-                        sender.sendMessage(message(sender, "messages.admin-reset-failed",
-                                "&cTemporary password creation failed. Check the server log."));
-                        plugin.getLogger().severe("Temporary password creation failed (" + FailureDiagnostics.causeTypes(error) + ")");
-                    } else if (reset == null) {
-                        sender.sendMessage(message(sender, "messages.admin-account-not-found", "&cAccount not found."));
-                    } else {
-                        if (hasPermission(sender, "resetpassword")) deliverTemporaryPassword(sender, args[1], reset);
-                        else cleanup.run();
-                    }
-                }, cleanup);
-            } catch (RuntimeException failure) {
-                cleanup.run();
-                throw failure;
+            if (error != null) {
+                logSevere("Temporary password creation failed (" + FailureDiagnostics.causeTypes(error) + ")");
             }
+            java.util.concurrent.atomic.AtomicBoolean discarded = new java.util.concurrent.atomic.AtomicBoolean();
+            Runnable undelivered = () -> {
+                if (reset != null && discarded.compareAndSet(false, true)) {
+                    reset.destroy();
+                    logWarning("Temporary password for account " + reset.getPlayerUuid()
+                            + " was not delivered. Run /authadmin resetpassword again.");
+                }
+            };
+            scheduleTemporaryPasswordDelivery(player, undelivered, () -> {
+                if (!canReceiveTemporaryPassword(player, reset, undelivered)) return;
+                if (error != null) {
+                    undelivered.run();
+                    sender.sendMessage(message(sender, "messages.admin-reset-failed",
+                            "&cTemporary password creation failed. Check the server log."));
+                } else if (reset == null) {
+                    sender.sendMessage(message(sender, "messages.admin-account-not-found", "&cAccount not found."));
+                } else {
+                    operations.isTemporaryPasswordCurrent(reset).whenComplete((current, validationError) -> {
+                        boolean stillCurrent = Boolean.TRUE.equals(current);
+                        if (!stillCurrent) reset.destroy();
+                        if (validationError != null) {
+                            logSevere("Temporary password validation failed (" + FailureDiagnostics.causeTypes(validationError) + ")");
+                        }
+                        scheduleTemporaryPasswordDelivery(player, undelivered, () -> {
+                            if (!canReceiveTemporaryPassword(player, reset, undelivered)) return;
+                            if (!stillCurrent || reset.isExpired(java.time.Instant.now())
+                                    || !operations.isTemporaryPasswordLocallyCurrent(reset)) {
+                                undelivered.run();
+                                sendTemporaryPasswordUndelivered(player);
+                                return;
+                            }
+                            deliverTemporaryPassword(sender, args[1], reset);
+                        });
+                    });
+                }
+            });
         });
+    }
+
+    private void scheduleTemporaryPasswordDelivery(Player player, Runnable undelivered, Runnable delivery) {
+        try {
+            scheduler.schedule(player, () -> {
+                try {
+                    delivery.run();
+                } catch (RuntimeException failure) {
+                    undelivered.run();
+                    logSevere("Temporary password delivery failed (" + FailureDiagnostics.causeTypes(failure) + ")");
+                }
+            }, undelivered);
+        } catch (RuntimeException failure) {
+            undelivered.run();
+            logSevere("Temporary password delivery scheduling failed (" + FailureDiagnostics.causeTypes(failure) + ")");
+        }
+    }
+
+    private boolean canReceiveTemporaryPassword(Player player, TemporaryPasswordReset reset, Runnable undelivered) {
+        if (!player.isOnline()) {
+            undelivered.run();
+            return false;
+        }
+        if (!hasPermission(player, "resetpassword")) {
+            undelivered.run();
+            if (reset != null) sendTemporaryPasswordUndelivered(player);
+            return false;
+        }
+        return true;
+    }
+
+    private void sendTemporaryPasswordUndelivered(Player player) {
+        player.sendMessage(message(player, "messages.admin-temporary-password-undelivered",
+                "&cThe temporary password could not be delivered. Ask an authorized administrator to run /authadmin resetpassword again."));
+    }
+
+    private void logWarning(String message) {
+        if (plugin != null) {
+            plugin.getLogger().warning(message);
+        } else if (container.getPlatform() != null && container.getPlatform().getLogger() != null) {
+            container.getPlatform().getLogger().warning(message);
+        }
+    }
+
+    private void logSevere(String message) {
+        if (plugin != null) {
+            plugin.getLogger().severe(message);
+        } else if (container.getPlatform() != null && container.getPlatform().getLogger() != null) {
+            container.getPlatform().getLogger().severe(message);
+        }
     }
 
     private void deliverTemporaryPassword(CommandSender sender, String target, TemporaryPasswordReset reset) {

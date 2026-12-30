@@ -91,7 +91,7 @@ class PasswordRehashTest {
         Account account = Account.createNew(UUID.randomUUID(), "Player", "player", passwordHash);
         if (temporary) account.setTemporaryPassword(passwordHash, Instant.now().plusSeconds(300));
         when(accounts.findByUuid(any())).thenReturn(CompletableFuture.completedFuture(Optional.of(account)));
-        when(accounts.resetFailedAttemptsAtomic(any(), any())).thenReturn(CompletableFuture.completedFuture(true));
+        when(accounts.resetFailedAttemptsAtomic(any(), any(), any())).thenReturn(CompletableFuture.completedFuture(true));
         when(accounts.exchangeLastLoginIpHash(any(), any()))
                 .thenReturn(CompletableFuture.completedFuture(Optional.empty()));
         return accounts;
@@ -99,7 +99,7 @@ class PasswordRehashTest {
 
     private static SessionService sessions() {
         SessionService sessions = mock(SessionService.class);
-        when(sessions.createSession(any(), any(), any(), anyString())).thenAnswer(invocation ->
+        when(sessions.createSession(any(), any(), any(), anyString(), any())).thenAnswer(invocation ->
                 CompletableFuture.completedFuture(Session.create(1L, UUID.randomUUID(), "server", 60)));
         return sessions;
     }

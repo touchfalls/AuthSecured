@@ -25,9 +25,13 @@ import static org.mockito.Mockito.*;
 
 class AdminOperationsDoctorTest {
     @TempDir Path directory;
+    private String backend = "memory";
+    private final WebhookSecurityNotifier disabledNotifier = new WebhookSecurityNotifier(
+            false, false, false, "", false, "", "", 300, mock(PlatformLogger.class));
 
     @Test
-    void fileBasedSecretWithSharedPostgresIsAnExplicitDoctorFailure() {
+    void fileBasedSecretWithSharedPostgresIsAnExplicitDoctorFailure() throws IOException {
+        writeConfig("database:\n  type: postgresql\n");
         var lines = doctor("postgresql", false, true, true);
         assertTrue(lines.stream().anyMatch(line -> line.contains("[FAIL]")
                 && line.contains("AUTHSECURED_IP_SECRET")));
@@ -68,21 +72,26 @@ class AdminOperationsDoctorTest {
 
     @Test
     void unencryptedPostgresFailsOnlyForRemoteHosts() throws IOException {
-        writeConfig("database:\n  postgresql:\n    host: db.example.com\n    ssl-mode: disable\n");
+        String baseYaml = """
+                database:
+                  type: postgresql
+                  postgresql:
+                    host: db.example.com
+                    ssl-mode: disable
+                """;
+        writeConfig(baseYaml);
         assertTrue(failed(doctor("postgresql", true, true, false), "verify-full"));
 
-        writeConfig("database:\n  postgresql:\n    host: 127.0.0.1\n    ssl-mode: disable\n");
+        writeConfig(baseYaml.replace("db.example.com", "127.0.0.1"));
         assertFalse(failed(doctor("postgresql", true, true, false), "verify-full"));
 
-        writeConfig("database:\n  postgresql:\n    host: db.example.com\n    ssl-mode: verify-full\n");
+        writeConfig(baseYaml.replace("disable", "verify-full"));
         assertFalse(failed(doctor("postgresql", true, true, false), "verify-full"));
     }
 
     private List<String> doctor(String databaseType, boolean secretFromEnvironment,
                                 boolean verifyIp, boolean onlineMode) {
-        return operations(databaseType, secretFromEnvironment, verifyIp, onlineMode,
-                new WebhookSecurityNotifier(false, false, false, "", false, "", "", 300, mock(PlatformLogger.class)))
-                .doctor().join();
+        return operations(databaseType, secretFromEnvironment, verifyIp, onlineMode, disabledNotifier).doctor().join();
     }
 
     @Test
@@ -126,20 +135,24 @@ class AdminOperationsDoctorTest {
 
     private AdminOperations operations(String databaseType, boolean secretFromEnvironment, boolean verifyIp,
                                        boolean onlineMode, WebhookSecurityNotifier notifier) {
-        ConfigManager config = new ConfigManager(directory.toFile(), mock(PlatformLogger.class));
-        assertTrue(config.loadConfigurations());
+        return operations(loadConfig(), databaseType, secretFromEnvironment, verifyIp, onlineMode, notifier);
+    }
+
+    private AdminOperations operations(ConfigManager config, String databaseType, boolean secretFromEnvironment,
+                                       boolean verifyIp, boolean onlineMode, WebhookSecurityNotifier notifier) {
         DependencyContainer container = mock(DependencyContainer.class);
         DatabaseManager database = mock(DatabaseManager.class);
         SecurityService security = mock(SecurityService.class);
         SessionService sessions = mock(SessionService.class);
         AuthPlatform platform = mock(AuthPlatform.class);
         when(container.getConfigManager()).thenReturn(config);
+        when(container.startupSettings()).thenReturn(DependencyContainer.StartupSettings.from(config));
         when(container.getDatabaseManager()).thenReturn(database);
         when(container.getSecurityService()).thenReturn(security);
         when(container.getSecurityNotifier()).thenReturn(notifier);
         when(container.getSessionService()).thenReturn(sessions);
         when(container.getPlatform()).thenReturn(platform);
-        when(container.getRateLimitBackend()).thenReturn("memory");
+        when(container.getRateLimitBackend()).thenReturn(backend);
         when(database.ping()).thenReturn(CompletableFuture.completedFuture(true));
         when(database.getDatabaseType()).thenReturn(databaseType);
         when(security.isAuditEnabled()).thenReturn(true);
@@ -148,6 +161,18 @@ class AdminOperationsDoctorTest {
         when(platform.isOnlineMode()).thenReturn(onlineMode);
         when(container.isIpHashSecretFromEnvironment()).thenReturn(secretFromEnvironment);
         return new AdminOperations(container);
+    }
+
+    private ConfigManager loadConfig() {
+        ConfigManager config = new ConfigManager(directory.toFile(), mock(PlatformLogger.class));
+        assertTrue(config.loadConfigurations());
+        return config;
+    }
+
+    private List<String> reload(ConfigManager config, AdminOperations operations, String yaml) throws IOException {
+        writeConfig(yaml);
+        assertTrue(config.loadConfigurations());
+        return operations.doctor().join();
     }
 
     private void writeConfig(String yaml) throws IOException {
@@ -176,5 +201,139 @@ class AdminOperationsDoctorTest {
         assertFalse(AdminOperations.playersShareOneLocalAddress(java.util.List.of("203.0.113.9", "203.0.113.9")));
         assertFalse(AdminOperations.playersShareOneLocalAddress(java.util.List.of("example.com", "example.com")));
         assertFalse(AdminOperations.playersShareOneLocalAddress(java.util.List.of()));
+    }
+
+    @Test
+    void requiredRedisOutageReportsBlockedLoginsInsteadOfLocalLimits() {
+        backend = "redis-unavailable";
+        var lines = doctor("sqlite", true, true, true);
+        assertTrue(failed(lines, "logins blocked"), lines.toString());
+        assertFalse(failed(lines, "local only"));
+        backend = "memory-fallback";
+        assertTrue(failed(doctor("sqlite", true, true, true), "local only"));
+    }
+
+    @Test
+    void doctorWarnsAfterReloadWhenStartupDbRedisOrPasswordSettingsChangeWithoutLeakingSecrets() throws IOException {
+        String baseYaml = """
+                database:
+                  type: postgresql
+                  sqlite:
+                    file: auth.db
+                  postgresql:
+                    host: localhost
+                    port: 5432
+                    database: authsecured
+                    username: authsecured
+                    password-env: InitialDbSecret!
+                redis:
+                  enabled: true
+                  required: false
+                  host: 127.0.0.1
+                  port: 6379
+                  uri-env: rediss://:InitialRedisSecret!@127.0.0.1:6379
+                security:
+                  password:
+                    min-length: 8
+                    max-length: 128
+                    argon2:
+                      memory-kib: 65536
+                      iterations: 3
+                      parallelism: 2
+                      hash-length: 32
+                      salt-length: 16
+                """;
+        writeConfig(baseYaml);
+        ConfigManager config = loadConfig();
+        backend = "redis";
+        AdminOperations ops = operations(config, "postgresql", true, true, true, disabledNotifier);
+
+        for (String mutated : List.of(
+                baseYaml + "\nsession:\n  timeout-seconds: 900\n",
+                baseYaml.replace("host: 127.0.0.1", "host: redis.internal"),
+                baseYaml.replace("port: 6379", "port: 6380"),
+                baseYaml.replace("auth.db", "other.db"),
+                baseYaml.replace("type: postgresql", "type: postgres"))) {
+            assertFalse(failed(reload(config, ops, mutated), "Restart"));
+        }
+
+        for (String mutated : List.of(
+                baseYaml.replace("type: postgresql", "type: sqlite"),
+                baseYaml.replace("port: 5432", "port: 5433"),
+                baseYaml.replace("parallelism: 2", "parallelism: 4"),
+                baseYaml.replace("hash-length: 32", "hash-length: 64"),
+                baseYaml.replace("salt-length: 16", "salt-length: 32"),
+                baseYaml.replace("min-length: 8", "min-length: 12"),
+                baseYaml.replace("required: false", "required: true"),
+                baseYaml.replace("InitialDbSecret!", "RotatedDbSecret999!"),
+                baseYaml.replace("InitialRedisSecret!", "RotatedRedisSecret888!"))) {
+            List<String> lines = reload(config, ops, mutated);
+            assertTrue(failed(lines, "Restart"), "Expected restart warning for config change: " + lines);
+            String joined = String.join("\n", lines);
+            assertFalse(joined.contains("InitialDbSecret!"), joined);
+            assertFalse(joined.contains("RotatedDbSecret999!"), joined);
+            assertFalse(joined.contains("InitialRedisSecret!"), joined);
+            assertFalse(joined.contains("RotatedRedisSecret888!"), joined);
+        }
+    }
+
+    @Test
+    void doctorIgnoresInactiveBackendSettingsWithSqliteAndMemoryRateLimits() throws IOException {
+        String baseYaml = """
+                database:
+                  sqlite:
+                    file: auth.db
+                  postgresql:
+                    pool-size: 10
+                redis:
+                  enabled: false
+                """;
+        writeConfig(baseYaml);
+        ConfigManager config = loadConfig();
+        var ops = operations(config, "sqlite", true, true, true, disabledNotifier);
+
+        String inactiveSettings = """
+                database:
+                  sqlite:
+                    file: auth.db
+                  postgresql:
+                    host: db.example.com
+                    port: 5433
+                    database: different_db
+                    username: different_user
+                    password-env: unused-db-secret
+                    ssl-mode: verify-full
+                    pool-size: 24
+                redis:
+                  enabled: false
+                  required: true
+                  host: redis.example.com
+                  port: 6380
+                  uri-env: rediss://:unused-redis-secret@redis.example.com
+                """;
+        List<String> lines = reload(config, ops, inactiveSettings);
+        assertFalse(failed(lines, "Restart"), lines.toString());
+        assertTrue(failed(reload(config, ops, baseYaml.replace("auth.db", "other.db")), "Restart"));
+        assertTrue(failed(reload(config, ops, baseYaml.replace("pool-size: 10", "pool-size: 2")), "Restart"));
+        assertTrue(failed(reload(config, ops, baseYaml.replace("enabled: false", "enabled: true")), "Restart"));
+    }
+
+    @Test
+    void doctorTracksRedisHostAndPortWhenUriIsBlank() throws IOException {
+        String baseYaml = """
+                redis:
+                  enabled: true
+                  host: localhost
+                  port: 6379
+                  uri-env: '   '
+                """;
+        writeConfig(baseYaml);
+        ConfigManager config = loadConfig();
+        backend = "redis";
+        var ops = operations(config, "sqlite", true, true, true, disabledNotifier);
+
+        assertFalse(failed(reload(config, ops, baseYaml.replace("'   '", "''")), "Restart"));
+        assertTrue(failed(reload(config, ops, baseYaml.replace("localhost", "127.0.0.1")), "Restart"));
+        assertTrue(failed(reload(config, ops, baseYaml.replace("6379", "6380")), "Restart"));
     }
 }

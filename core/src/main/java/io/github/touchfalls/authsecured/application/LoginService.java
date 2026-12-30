@@ -1,6 +1,7 @@
 package io.github.touchfalls.authsecured.application;
 
 import io.github.touchfalls.authsecured.domain.account.Account;
+import io.github.touchfalls.authsecured.domain.session.Session;
 import io.github.touchfalls.authsecured.domain.auth.AuthResult;
 import io.github.touchfalls.authsecured.domain.security.SecurityEventType;
 import io.github.touchfalls.authsecured.ports.AccountRepository;
@@ -26,7 +27,15 @@ public class LoginService {
      * Outcome of a password login, including how many failed login attempts were recorded
      * on the account before this successful authentication cleared them.
      */
-    public record LoginOutcome(AuthResult result, int failedAttempts) {
+    public record LoginOutcome(AuthResult result, int failedAttempts, Session session, Instant pendingPasswordChangedAt) {
+        public LoginOutcome(AuthResult result, int failedAttempts, Session session) {
+            this(result, failedAttempts, session, null);
+        }
+
+        public LoginOutcome(AuthResult result, int failedAttempts) {
+            this(result, failedAttempts, null);
+        }
+
         public static LoginOutcome of(AuthResult result) {
             return new LoginOutcome(result, 0);
         }
@@ -101,6 +110,7 @@ public class LoginService {
             }
             return CompletableFuture.completedFuture(LoginOutcome.of(AuthResult.INTERNAL_ERROR));
         }
+        Object operationGeneration = sessionService.currentOperationGeneration(playerUuid);
         return verifyCredentials(playerUuid, username, password, ipHash)
                 .thenCompose(check -> {
                     if (!check.accepted()) {
@@ -120,13 +130,11 @@ public class LoginService {
                             // The password alone is not enough: no session and no reset of the failure
                             // counters until the code is accepted (TwoFactorService).
                             return securityService.logLoginAttempt(account.getId(), ipHash, false, "TWO_FACTOR_PENDING")
-                                    .thenApply(v -> LoginOutcome.of(AuthResult.TWO_FACTOR_REQUIRED));
+                                    .thenApply(v -> new LoginOutcome(AuthResult.TWO_FACTOR_REQUIRED, 0, null, account.getPasswordChangedAt()));
                         }
-                        int previousFailures = Math.max(0, account.getFailedLoginAttempts());
-                        return completeLogin(account, ipHash)
-                                .thenApply(newAddress -> new LoginOutcome(
-                                        newAddress ? AuthResult.SUCCESS_NEW_ADDRESS : AuthResult.SUCCESS,
-                                        previousFailures));
+                        return operationGeneration == null
+                                ? completeLogin(account, ipHash)
+                                : completeLogin(account, ipHash, operationGeneration);
                     });
                 }).exceptionally(ex -> {
                     if (logger != null) logger.severe("Login failed internally ("
@@ -238,20 +246,51 @@ public class LoginService {
 
     /**
      * Everything that follows a proven login: clears the failure counters, opens the session, audits and
-     * checks the address. Returns whether the address differs from the previous login.
+     * checks the address.
      */
-    public CompletableFuture<Boolean> completeLogin(Account account, byte[] ipHash) {
-        return recordSuccessfulAuthentication(account, account.getUsernameNormalized(), Instant.now())
-                .thenCompose(v -> startSession(account, ipHash))
-                .thenCompose(changed -> securityService.logLoginAttempt(account.getId(), ipHash, true, "SUCCESS")
-                        .thenCompose(v -> securityService.logSecurityEvent(
-                                account.getId(), SecurityEventType.LOGIN_SUCCESS, ipHash, "{}"))
-                        .thenApply(v -> changed));
+    public CompletableFuture<LoginOutcome> completeLogin(Account account, byte[] ipHash) {
+        return completeLogin(account, ipHash, null);
     }
 
-    CompletableFuture<Boolean> startSession(Account account, byte[] ipHash) {
-        return sessionService.createSession(account.getId(), account.getUuid(), ipHash, "default-server")
-                .thenCompose(v -> notePreviousAddress(account.getId(), account.getUsername(), ipHash));
+    CompletableFuture<LoginOutcome> completeLogin(Account account, byte[] ipHash, Object operationGeneration) {
+        if (operationGeneration != null && !sessionService.isOperationCurrent(account.getUuid(), operationGeneration)) {
+            return CompletableFuture.completedFuture(LoginOutcome.of(AuthResult.NO_SESSION));
+        }
+        return recordSuccessfulAuthentication(account, account.getUsernameNormalized(), Instant.now())
+                .thenCompose(v -> startSession(account, ipHash, operationGeneration))
+                .thenCompose(outcome -> {
+                    if (outcome.result() == AuthResult.NO_SESSION) {
+                        return CompletableFuture.completedFuture(outcome);
+                    }
+                    return securityService.logLoginAttempt(account.getId(), ipHash, true, "SUCCESS")
+                            .thenCompose(v -> securityService.logSecurityEvent(
+                                    account.getId(), SecurityEventType.LOGIN_SUCCESS, ipHash, "{}"))
+                            .thenApply(v -> outcome);
+                });
+    }
+
+    CompletableFuture<LoginOutcome> startSession(Account account, byte[] ipHash) {
+        return startSession(account, ipHash, null);
+    }
+
+    CompletableFuture<LoginOutcome> startSession(Account account, byte[] ipHash, Object operationGeneration) {
+        CompletableFuture<Session> created = operationGeneration == null
+                ? sessionService.createSession(account.getId(), account.getUuid(), ipHash, "default-server",
+                        account.getPasswordChangedAt())
+                : sessionService.createSession(account.getId(), account.getUuid(), ipHash, "default-server",
+                        account.getPasswordChangedAt(), operationGeneration);
+        return created.thenCompose(session -> {
+            if (session == null) {
+                return CompletableFuture.completedFuture(LoginOutcome.of(AuthResult.NO_SESSION));
+            }
+            return notePreviousAddress(account.getId(), account.getUsername(), ipHash)
+                    .thenApply(changed -> new LoginOutcome(changed ? AuthResult.SUCCESS_NEW_ADDRESS : AuthResult.SUCCESS,
+                            Math.max(0, account.getFailedLoginAttempts()), session));
+        });
+    }
+
+    Object currentOperationGeneration(UUID playerUuid) {
+        return sessionService.currentOperationGeneration(playerUuid);
     }
 
     /**
@@ -318,10 +357,10 @@ public class LoginService {
                                                                   Instant now) {
         String normalized = usernameNormalized == null || usernameNormalized.isBlank()
                 ? account.getUsernameNormalized() : usernameNormalized;
-        return accountRepository.resetFailedAttemptsAtomic(account.getId(), now)
+        return accountRepository.resetFailedAttemptsAtomic(account.getId(), account.getPasswordChangedAt(), now)
                 .thenCompose(updated -> updated
                         ? rateLimitService.recordSuccessfulLogin(normalized)
-                        : CompletableFuture.failedFuture(new IllegalStateException("Account disappeared")));
+                        : CompletableFuture.failedFuture(new IllegalStateException("Account changed")));
     }
 
     /**

@@ -5,7 +5,9 @@ import io.github.touchfalls.authsecured.domain.auth.TemporaryPasswordReset;
 import io.github.touchfalls.authsecured.fabric.AuthSecuredFabricMod;
 import io.github.touchfalls.authsecured.fabric.mixin.CommandSourceStackAccessor;
 import io.github.touchfalls.authsecured.infrastructure.notification.WebhookSecurityNotifier.Channel;
+import io.github.touchfalls.authsecured.ports.PlatformLogger;
 import io.github.touchfalls.authsecured.ports.UnifiedCommandExecutor;
+import io.github.touchfalls.authsecured.util.FailureDiagnostics;
 import io.github.touchfalls.authsecured.util.SecretRedactor;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
@@ -279,18 +281,25 @@ public final class FabricCommandRegistration {
         root.then(Commands.literal("resetpassword")
                 .requires(permitted(mod, "resetpassword", 4))
                 .then(playerArgument("player").executes(context -> {
-                    if (!context.getSource().isPlayer()) {
+                    CommandSourceStack source = context.getSource();
+                    if (!source.isPlayer()) {
                         // The console and RCON responses are written to the server log;
                         // only an in-game sender can receive the password without logging it.
-                        send(context.getSource(), message(mod, context.getSource(), "messages.admin-reset-console-blocked",
+                        send(source, message(mod, source, "messages.admin-reset-console-blocked",
                                 "&cRun this command in-game. The console and RCON cannot receive "
                                         + "the password without writing it to the server log."));
                         return 1;
                     }
                     String player = StringArgumentType.getString(context, "player");
-                    operations(mod, context.getSource()).issueTemporaryPassword(player, actor(context.getSource())).whenComplete((reset, error) ->
-                            context.getSource().getServer().execute(() -> deliverTemporaryPassword(
-                                    mod, context.getSource(), player, reset, error)));
+                    if (source.getPlayerOrException().getName().getString().equalsIgnoreCase(player)) {
+                        send(source, message(mod, source, "messages.admin-reset-self",
+                                "&cUse /changepassword for your own account."));
+                        return 1;
+                    }
+                    PlatformLogger logger = mod.getContainer().getPlatform().getLogger();
+                    operations(mod, source).issueTemporaryPassword(player, actor(source)).whenComplete((reset, error) ->
+                            scheduleTemporaryPasswordDelivery(source.getServer(), reset, error, logger,
+                                    () -> validateTemporaryPasswordDelivery(mod, source, player, reset, error, logger)));
                     return 1;
                 })));
 
@@ -375,43 +384,147 @@ public final class FabricCommandRegistration {
         return 1;
     }
 
-    private static void deliverTemporaryPassword(AuthSecuredFabricMod mod, CommandSourceStack source, String player,
-                                                 TemporaryPasswordReset reset, Throwable error) {
+    static void scheduleTemporaryPasswordDelivery(MinecraftServer server, TemporaryPasswordReset reset,
+                                                  Throwable error, PlatformLogger logger, Runnable deliver) {
         if (error != null) {
-            send(source, message(mod, source, "messages.admin-reset-failed",
-                    "&cTemporary password creation failed. Check the server log."));
+            logger.severe("Temporary password creation failed (" + FailureDiagnostics.causeTypes(error) + ")");
+        }
+        try {
+            if (server == null || !server.isRunning()) {
+                discardTemporaryPassword(reset, logger);
+                return;
+            }
+            server.executeIfPossible(() -> {
+                try {
+                    deliver.run();
+                } catch (RuntimeException failure) {
+                    discardTemporaryPassword(reset, logger);
+                    logger.severe("Temporary password delivery failed (" + FailureDiagnostics.causeTypes(failure) + ")");
+                }
+            });
+        } catch (RuntimeException stopped) {
+            discardTemporaryPassword(reset, logger);
+        }
+    }
+
+    private static void validateTemporaryPasswordDelivery(AuthSecuredFabricMod mod, CommandSourceStack source, String player,
+                                                          TemporaryPasswordReset reset, Throwable error, PlatformLogger logger) {
+        if (reset == null || error != null || !mod.isInitialized()) {
+            deliverTemporaryPassword(mod, source, player, reset, error, false, logger);
+            return;
+        }
+        operations(mod, source).isTemporaryPasswordCurrent(reset).whenComplete((current, validationError) -> {
+            boolean stillCurrent = Boolean.TRUE.equals(current);
+            if (!stillCurrent) reset.destroy();
+            if (validationError != null) {
+                logger.severe("Temporary password validation failed (" + FailureDiagnostics.causeTypes(validationError) + ")");
+            }
+            scheduleTemporaryPasswordDelivery(source.getServer(), reset, null, logger,
+                    () -> deliverTemporaryPassword(mod, source, player, reset, null, stillCurrent, logger));
+        });
+    }
+
+    static void deliverTemporaryPassword(AuthSecuredFabricMod mod, CommandSourceStack source, String player,
+                                         TemporaryPasswordReset reset, Throwable error, boolean current, PlatformLogger logger) {
+        if (!mod.isInitialized() || source == null || !source.isPlayer()) {
+            discardTemporaryPassword(reset, logger);
+            return;
+        }
+        ServerPlayer recipient = source.getPlayer();
+        boolean currentRecipient = recipient != null
+                && source.getServer().getPlayerList().getPlayer(recipient.getUUID()) == recipient
+                && recipient.connection != null
+                && recipient.connection.isAcceptingMessages();
+        if (!currentRecipient) {
+            discardTemporaryPassword(reset, logger);
+            return;
+        }
+        CommandSourceStack currentSource = FabricPermissionChecker.currentPlayerSource(recipient);
+        boolean permitted = hasAdminPermission(mod, currentSource, "resetpassword", 4);
+        deliverTemporaryPasswordDecision(mod, true, permitted, current, reset, error, logger,
+                () -> send(currentSource, message(mod, currentSource, "messages.admin-temporary-password-undelivered",
+                        "&cThe temporary password could not be delivered. Ask an authorized administrator to run /authadmin resetpassword again.")),
+                () -> send(currentSource, message(mod, currentSource, "messages.admin-reset-failed",
+                        "&cTemporary password creation failed. Check the server log.")),
+                () -> send(currentSource, message(mod, currentSource, "messages.admin-account-not-found",
+                        "&cAccount not found.")),
+                passwordText -> {
+                    String prefix = message(mod, currentSource, "messages.admin-temporary-password-prefix",
+                            "&eTemporary password for &f{player}&e: ", Map.of("player", player));
+                    sendCopyable(currentSource, prefix, passwordText);
+                    send(currentSource, message(mod, currentSource, "messages.admin-temporary-password-expires",
+                            "&7Expires at: {expires}. The player must use /changepassword <temporary> <new>.",
+                            Map.of("expires", reset.getExpiresAt().toString())));
+                    send(currentSource, message(mod, currentSource, "messages.admin-temporary-password-warning",
+                            "&cThe password stays in your chat history. Clear it with F3 + D, especially when streaming or recording."));
+                });
+    }
+
+    static void deliverTemporaryPasswordDecision(AuthSecuredFabricMod mod, boolean currentRecipient,
+                                                 boolean stillPermitted, boolean current,
+                                                 TemporaryPasswordReset reset, Throwable error, PlatformLogger logger,
+                                                 Runnable sendUndelivered, Runnable sendFailed, Runnable sendNotFound,
+                                                 java.util.function.Consumer<String> sendSecret) {
+        boolean stillCurrent = current && error == null && reset != null
+                && mod != null && mod.isInitialized()
+                && operations(mod, null).isTemporaryPasswordLocallyCurrent(reset);
+        deliverTemporaryPasswordDecision(currentRecipient, stillPermitted, stillCurrent, reset, error, logger,
+                sendUndelivered, sendFailed, sendNotFound, sendSecret);
+    }
+
+    static void deliverTemporaryPasswordDecision(boolean currentRecipient, boolean stillPermitted, boolean current,
+                                                 TemporaryPasswordReset reset, Throwable error, PlatformLogger logger,
+                                                 Runnable sendUndelivered, Runnable sendFailed, Runnable sendNotFound,
+                                                 java.util.function.Consumer<String> sendSecret) {
+        if (!currentRecipient) {
+            discardTemporaryPassword(reset, logger);
+            return;
+        }
+        if (!stillPermitted) {
+            discardTemporaryPassword(reset, logger);
+            if (reset != null) sendUndelivered.run();
+            return;
+        }
+        if (error != null) {
+            discardTemporaryPassword(reset, logger);
+            sendFailed.run();
             return;
         }
         if (reset == null) {
-            send(source, message(mod, source, "messages.admin-account-not-found", "&cAccount not found."));
+            sendNotFound.run();
+            return;
+        }
+        if (!current || reset.isExpired(java.time.Instant.now())) {
+            discardTemporaryPassword(reset, logger);
+            sendUndelivered.run();
             return;
         }
         char[] password = reset.copyPassword();
         try {
-            String passwordText = new String(password);
-            String prefix = message(mod, source, "messages.admin-temporary-password-prefix",
-                    "&eTemporary password for &f{player}&e: ", Map.of("player", player));
-            sendCopyable(source, prefix, passwordText);
-            send(source, message(mod, source, "messages.admin-temporary-password-expires",
-                    "&7Expires at: {expires}. The player must use /changepassword <temporary> <new>.",
-                    Map.of("expires", reset.getExpiresAt().toString())));
-            if (source.isPlayer()) {
-                send(source, message(mod, source, "messages.admin-temporary-password-warning",
-                        "&cThe password stays in your chat history. Clear it with F3 + D, especially when streaming or recording."));
-            }
+            sendSecret.accept(new String(password));
         } finally {
             Arrays.fill(password, '\0');
             reset.destroy();
         }
     }
 
+    private static void discardTemporaryPassword(TemporaryPasswordReset reset, PlatformLogger logger) {
+        if (reset == null) return;
+        reset.destroy();
+        logger.warning("Temporary password for account " + reset.getPlayerUuid()
+                + " was not delivered. Run /authadmin resetpassword again.");
+    }
+
     private static Predicate<CommandSourceStack> permitted(AuthSecuredFabricMod mod, String operation, int defaultLevel) {
-        return FabricPermissions.requirement(source -> {
-            if (!mod.isInitialized() || !isAuthenticatedSource(mod, source)) return false;
-            int level = mod.getContainer().getConfigManager().getInt(
-                    "admin.fabric-permission-levels." + operation, defaultLevel, 0, 4);
-            return FabricPermissions.hasPermission(source, operation, level);
-        });
+        return FabricPermissions.requirement(source -> hasAdminPermission(mod, source, operation, defaultLevel));
+    }
+
+    private static boolean hasAdminPermission(AuthSecuredFabricMod mod, CommandSourceStack source,
+                                              String operation, int defaultLevel) {
+        if (!mod.isInitialized() || !isAuthenticatedSource(mod, source)) return false;
+        int level = mod.getContainer().getConfigManager().getInt(
+                "admin.fabric-permission-levels." + operation, defaultLevel, 0, 4);
+        return FabricPermissions.hasPermission(source, operation, level);
     }
 
     static boolean isAuthenticatedSource(AuthSecuredFabricMod mod, CommandSourceStack source) {
