@@ -62,7 +62,7 @@ public class MemoryRateLimitStore implements RateLimitStore {
         var locks = locksFor(lockKey);
         Long expire = locks.get(lockKey);
         if (expire == null) return CompletableFuture.completedFuture(false);
-        if (expire < now) {
+        if (expire <= now) {
             locks.remove(lockKey);
             return CompletableFuture.completedFuture(false);
         }
@@ -91,9 +91,9 @@ public class MemoryRateLimitStore implements RateLimitStore {
     private void cleanExpired(long now) {
         if (now < nextCleanupEpochSecond) return;
         nextCleanupEpochSecond = now + CLEANUP_INTERVAL_SECONDS;
-        counters.entrySet().removeIf(entry -> entry.getValue().expireAtEpochSecond() < now);
-        ipLocks.entrySet().removeIf(entry -> entry.getValue() < now);
-        accountLocks.entrySet().removeIf(entry -> entry.getValue() < now);
+        counters.entrySet().removeIf(entry -> entry.getValue().expireAtEpochSecond() <= now);
+        ipLocks.entrySet().removeIf(entry -> entry.getValue() <= now);
+        accountLocks.entrySet().removeIf(entry -> entry.getValue() <= now);
     }
 
     // shortcut: a count tie can still evict a key with one real failure; upgrade
