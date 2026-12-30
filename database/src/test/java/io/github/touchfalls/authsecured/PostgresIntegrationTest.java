@@ -358,7 +358,7 @@ class PostgresIntegrationTest {
         assertEquals(Optional.of(account.getId()),
                 sessions.revokeSavedSessionsByAccount(account.getId(), Set.of(active.getId(), local.getId())).join());
         assertEquals(Set.of(active.getId(), local.getId()),
-                sessions.findRevokedSessionIds(List.of(active.getId(), expired.getId(), local.getId())).join());
+                sessions.findSessionStates(List.of(active.getId(), expired.getId(), local.getId())).join().revoked());
 
         var service = new io.github.touchfalls.authsecured.application.SessionService(sessions, true, true, 600, true);
         service.bind(active);
@@ -374,6 +374,102 @@ class PostgresIntegrationTest {
         service.bind(local.withRevokedAt(now));
         service.checkOnlineCredentials(stale::add).join();
         assertTrue(stale.isEmpty());
+    }
+
+    @Test
+    void recoveryRejectsRevocationRemovedByCleanup() throws Exception {
+        Account account = register();
+        var sessions = new DatabaseSessionRepository(database.getDataSource(), database.getDbExecutor(), true);
+        Session session = Session.create(account.getId(), account.getUuid(), new byte[]{1}, "s1", 600)
+                .withCredentials(account.getPasswordChangedAt(), 0);
+        sessions.save(session).join();
+        UUID absent = UUID.randomUUID();
+        var empty = sessions.findSessionStates(List.of(absent)).join();
+        assertEquals(Set.of(absent), empty.missing());
+        assertNotNull(empty.checkedAt());
+        var intermittent = org.mockito.Mockito.spy(sessions);
+        org.mockito.Mockito.doReturn(java.util.concurrent.CompletableFuture.failedFuture(new IllegalStateException("offline")))
+                .doCallRealMethod().when(intermittent).credentialTimes(org.mockito.ArgumentMatchers.anyCollection());
+        var service = new io.github.touchfalls.authsecured.application.SessionService(intermittent, true, true, 600, true);
+        service.bind(session);
+        List<Session> stale = new ArrayList<>();
+        assertThrows(java.util.concurrent.CompletionException.class, () -> service.checkOnlineCredentials(stale::add).join());
+
+        sessions.revokeSavedSessionsByAccount(account.getId(), Set.of(session.getId())).join();
+        try (var conn = database.getDataSource().getConnection();
+             var statement = conn.prepareStatement("UPDATE sessions SET revoked_at = ? WHERE id = ?")) {
+            statement.setTimestamp(1, java.sql.Timestamp.from(Instant.now().minusSeconds(600)));
+            statement.setObject(2, session.getId());
+            statement.executeUpdate();
+        }
+        sessions.deleteExpired().join();
+        assertTrue(sessions.findSessionStates(List.of(session.getId())).join().revoked().isEmpty());
+        service.checkOnlineCredentials(stale::add).join();
+        assertEquals(List.of(session), stale);
+    }
+
+    @Test
+    void revocationAndCleanupUseDatabaseClockWhenBackendClocksDiffer() throws Exception {
+        Account account = register();
+        var executor = org.mockito.Mockito.mock(java.util.concurrent.ExecutorService.class);
+        org.mockito.Mockito.doAnswer(call -> {
+            ((Runnable) call.getArgument(0)).run();
+            return null;
+        }).when(executor).execute(org.mockito.ArgumentMatchers.any(Runnable.class));
+        var sessions = new DatabaseSessionRepository(database.getDataSource(), executor, true);
+        Session first = Session.create(account.getId(), account.getUuid(), new byte[]{1}, "slow", 3600);
+        Session second = Session.create(account.getId(), account.getUuid(), new byte[]{1}, "slow", 3600);
+        sessions.save(first).join();
+        sessions.save(second).join();
+        Instant actualTime = Instant.now();
+        Instant slowTime = actualTime.minusSeconds(600);
+        Instant fastTime = actualTime.plusSeconds(600);
+        try (var clock = org.mockito.Mockito.mockStatic(Instant.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            clock.when(Instant::now).thenReturn(slowTime);
+            sessions.revokeSavedSessions(account.getUuid(), Set.of(first.getId())).join();
+            sessions.revokeSavedSessionsByAccount(account.getId(), Set.of(second.getId())).join();
+        }
+        try (var clock = org.mockito.Mockito.mockStatic(Instant.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            clock.when(Instant::now).thenReturn(fastTime);
+            sessions.deleteExpired().join();
+        }
+        assertEquals(Set.of(first.getId(), second.getId()),
+                sessions.findSessionStates(List.of(first.getId(), second.getId())).join().revoked());
+    }
+
+    @Test
+    void sessionLifetimeUsesDatabaseClockAcrossSkewedBackends() throws Exception {
+        Account account = register();
+        var executor = org.mockito.Mockito.mock(java.util.concurrent.ExecutorService.class);
+        org.mockito.Mockito.doAnswer(call -> { ((Runnable) call.getArgument(0)).run(); return null; })
+                .when(executor).execute(org.mockito.ArgumentMatchers.any(Runnable.class));
+        var sessions = new DatabaseSessionRepository(database.getDataSource(), executor, true);
+        Instant actual = Instant.now();
+        Instant slow = actual.minusSeconds(600);
+        Instant fast = actual.plusSeconds(600);
+        Session session = Session.create(account.getId(), account.getUuid(), new byte[]{1}, "slow", slow, 120)
+                .withCredentials(account.getPasswordChangedAt(), 0);
+        try (var clock = org.mockito.Mockito.mockStatic(Instant.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            clock.when(Instant::now).thenReturn(slow);
+            sessions.saveForDuration(session).join();
+        }
+        try (var clock = org.mockito.Mockito.mockStatic(Instant.class, org.mockito.Mockito.CALLS_REAL_METHODS)) {
+            clock.when(Instant::now).thenReturn(fast);
+            sessions.deleteExpired().join();
+            assertEquals(1, sessions.countActiveByPlayerUuid(account.getUuid()).join());
+            Session restored = sessions.findRestorableByPlayerUuid(account.getUuid(), new byte[]{1}).join().orElseThrow();
+            assertTrue(restored.isValid(fast));
+            var service = new io.github.touchfalls.authsecured.application.SessionService(sessions, true, true, 120, true);
+            assertTrue(service.isValidActiveSession(account.getUuid(), new byte[]{1}).join());
+            assertTrue(sessions.isRestorable(restored).join());
+            assertTrue(sessions.summary(account.getUuid()).join().expiresAt().isAfter(fast));
+            sessions.extendActiveForDuration(List.of(session.getId()), 300).join();
+            assertTrue(sessions.findActiveByPlayerUuid(account.getUuid()).join().orElseThrow()
+                    .getExpiresAt().isAfter(fast.plusSeconds(250)));
+            assertEquals(Optional.of(account.getId()),
+                    sessions.revokeSavedSessionsByAccount(account.getId(), Set.of(session.getId())).join());
+        }
+        assertTrue(sessions.findSessionStates(List.of(session.getId())).join().revoked().contains(session.getId()));
     }
 
     @Test
@@ -446,6 +542,6 @@ class PostgresIntegrationTest {
         sessions.deleteExpired().join();
 
         assertEquals(Set.of(recentRevoked.getId()),
-                sessions.findRevokedSessionIds(List.of(recentRevoked.getId(), oldRevoked.getId(), expired.getId())).join());
+                sessions.findSessionStates(List.of(recentRevoked.getId(), oldRevoked.getId(), expired.getId())).join().revoked());
     }
 }

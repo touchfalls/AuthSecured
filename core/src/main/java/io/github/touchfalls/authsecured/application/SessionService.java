@@ -34,6 +34,11 @@ public class SessionService {
     private volatile boolean extendWhileOnline;
     private final Map<UUID, Session> online = new ConcurrentHashMap<>();
     private final Map<UUID, Session> volatileSessions = new ConcurrentHashMap<>();
+    private volatile long lastCredentialCheckNanos = System.nanoTime();
+    private volatile boolean credentialCheckFailed;
+    private volatile Instant lastCredentialDatabaseCheck;
+    private volatile Set<UUID> knownMissingSessions = Set.of();
+    private volatile Set<UUID> checkedSessions = Set.of();
 
     private static final Object ANY_ACCOUNT = new Object();
 
@@ -183,7 +188,7 @@ public class SessionService {
                 if (!isOperationCurrent(uuid, operationGeneration)) {
                     return CompletableFuture.completedFuture(false);
                 }
-                return databaseRequest(() -> sessionRepository.save(session)).thenApply(ignored -> true);
+                return databaseRequest(() -> sessionRepository.saveForDuration(session)).thenApply(ignored -> true);
             });
             CompletableFuture<Void> writeDone = write.thenApply(ignored -> null);
             var prior = sessionWrites.get(key);
@@ -335,30 +340,62 @@ public class SessionService {
 
     /** Compare a snapshot so a delayed query can never revoke a newer login. */
     public CompletableFuture<Void> checkOnlineCredentials(java.util.function.Consumer<Session> stale) {
+        long checkStarted = System.nanoTime();
         var snapshot = java.util.List.copyOf(online.values());
-        if (snapshot.isEmpty()) return CompletableFuture.completedFuture(null);
+        if (snapshot.isEmpty()) {
+            lastCredentialCheckNanos = checkStarted;
+            credentialCheckFailed = false;
+            lastCredentialDatabaseCheck = null;
+            knownMissingSessions = Set.of();
+            checkedSessions = Set.of();
+            return CompletableFuture.completedFuture(null);
+        }
         List<Long> accountIds = snapshot.stream().map(Session::getAccountId).filter(Objects::nonNull).distinct().toList();
         CompletableFuture<Map<Long, Instant>> timesFuture = accountIds.isEmpty()
                 ? CompletableFuture.completedFuture(Map.of())
                 : sessionRepository.credentialTimes(accountIds);
-        List<UUID> activeSessionIds = persistent
+        List<UUID> activeSessionIds = enabled && persistent
                 ? snapshot.stream().filter(s -> s.getRevokedAt() == null).map(Session::getId).toList()
                 : List.of();
-        CompletableFuture<Set<UUID>> revokedFuture = activeSessionIds.isEmpty()
-                ? CompletableFuture.completedFuture(Set.of())
-                : Optional.ofNullable(sessionRepository.findRevokedSessionIds(activeSessionIds))
-                        .orElseGet(() -> CompletableFuture.completedFuture(Set.of()));
-        return timesFuture.thenCombine(revokedFuture, (times, revoked) -> {
-            Set<UUID> revokedIds = revoked == null ? Set.of() : revoked;
+        CompletableFuture<SessionRepository.SessionStates> statesFuture = activeSessionIds.isEmpty()
+                ? CompletableFuture.completedFuture(new SessionRepository.SessionStates(Set.of(), Set.of()))
+                : sessionRepository.findSessionStates(activeSessionIds);
+        return timesFuture.thenCombine(statesFuture, (times, states) -> {
+            boolean uncertain = credentialCheckFailed
+                    || System.nanoTime() - lastCredentialCheckNanos
+                    >= java.util.concurrent.TimeUnit.SECONDS.toNanos(SessionRepository.REVOKED_RETENTION_SECONDS)
+                    || (states.checkedAt() != null && lastCredentialDatabaseCheck != null
+                    && !states.checkedAt().isBefore(lastCredentialDatabaseCheck.plusSeconds(SessionRepository.REVOKED_RETENTION_SECONDS)));
+            // Only a missing row observed between uninterrupted checks is known to have expired normally.
+            Set<UUID> missing = new HashSet<>(states.missing());
+            missing.removeAll(knownMissingSessions);
             for (Session session : snapshot) {
                 boolean credentialsStale = session.getPasswordChangedAt() == null
                         || !session.getPasswordChangedAt().equals(times.get(session.getAccountId()));
-                boolean remotelyRevoked = session.getRevokedAt() == null && revokedIds.contains(session.getId());
+                boolean remotelyRevoked = session.getRevokedAt() == null
+                        && (states.revoked().contains(session.getId()) || (missing.contains(session.getId())
+                        && (uncertain || !checkedSessions.contains(session.getId()))));
                 if (credentialsStale || remotelyRevoked) {
                     stale.accept(session);
                 }
             }
-            return null;
+            Set<UUID> safeMissing = new HashSet<>(states.missing());
+            if (uncertain) safeMissing.retainAll(knownMissingSessions);
+            else safeMissing.retainAll(checkedSessions);
+            knownMissingSessions = Set.copyOf(safeMissing);
+            Set<UUID> checked = new HashSet<>(activeSessionIds);
+            missing.removeAll(safeMissing);
+            checked.removeAll(missing);
+            checkedSessions = Set.copyOf(checked);
+            lastCredentialDatabaseCheck = states.checkedAt();
+            return (Void) null;
+        }).whenComplete((ignored, error) -> {
+            if (error == null) {
+                lastCredentialCheckNanos = checkStarted;
+                credentialCheckFailed = false;
+            } else {
+                credentialCheckFailed = true;
+            }
         });
     }
 
@@ -524,7 +561,8 @@ public class SessionService {
         }
         var ids = playerUuids.stream().map(online::get).filter(Objects::nonNull)
                 .filter(session -> session.getRevokedAt() == null).map(Session::getId).toList();
-        return ids.isEmpty() ? CompletableFuture.completedFuture(null) : sessionRepository.extendActive(ids, expiresAt);
+        return ids.isEmpty() ? CompletableFuture.completedFuture(null)
+                : sessionRepository.extendActiveForDuration(ids, timeoutSeconds.get());
     }
 
     public CompletableFuture<Void> cleanupExpiredSessions() {

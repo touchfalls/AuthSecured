@@ -81,7 +81,7 @@ class MaintenanceServiceTest {
     @Test
     void shorteningTimeoutBringsTheNextRefreshForward() {
         SessionRepository repository = mock(SessionRepository.class);
-        when(repository.extendActive(any(), any())).thenReturn(CompletableFuture.completedFuture(null));
+        when(repository.extendActiveForDuration(any(), anyLong())).thenReturn(CompletableFuture.completedFuture(null));
         SessionService sessions = new SessionService(repository, true, true, 1_800, true);
         sessions.setExtendWhileOnline(true);
         UUID uuid = UUID.randomUUID();
@@ -91,7 +91,7 @@ class MaintenanceServiceTest {
             service.refreshSessionsIfDue(1_000L).join();
             sessions.setTimeoutSeconds(4);
             service.refreshSessionsIfDue(3_000L).join();
-            verify(repository, times(2)).extendActive(any(), any());
+            verify(repository, times(2)).extendActiveForDuration(any(), anyLong());
         }
     }
 

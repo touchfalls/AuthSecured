@@ -4,7 +4,6 @@ import io.github.touchfalls.authsecured.application.SessionService;
 import io.github.touchfalls.authsecured.domain.session.Session;
 import io.github.touchfalls.authsecured.ports.SessionRepository;
 import org.junit.jupiter.api.Test;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 import java.time.Instant;
@@ -23,7 +22,7 @@ class SessionServiceTest {
     @Test
     void testSessionCreation() {
         SessionRepository repository = Mockito.mock(SessionRepository.class);
-        Mockito.when(repository.save(Mockito.any())).thenReturn(CompletableFuture.completedFuture(null));
+        Mockito.when(repository.saveForDuration(Mockito.any())).thenReturn(CompletableFuture.completedFuture(null));
         Mockito.when(repository.findSavedSessionIds(Mockito.any())).thenReturn(CompletableFuture.completedFuture(Set.of()));
 
         SessionService sessionService = new SessionService(repository, true, 30);
@@ -33,7 +32,7 @@ class SessionServiceTest {
         assertNotNull(session);
         assertEquals(playerUuid, session.getPlayerUuid());
 
-        Mockito.verify(repository).save(Mockito.argThat(saved -> saved.getId().equals(session.getId())));
+        Mockito.verify(repository).saveForDuration(Mockito.argThat(saved -> saved.getId().equals(session.getId())));
     }
 
     @Test
@@ -60,7 +59,7 @@ class SessionServiceTest {
         UUID uuid = UUID.randomUUID();
         service.createSession(1L, uuid, null, "server").join();
         assertFalse(service.isValidActiveSession(uuid, null).join());
-        Mockito.verify(repository, Mockito.never()).save(Mockito.any());
+        Mockito.verify(repository, Mockito.never()).saveForDuration(Mockito.any());
     }
 
     @Test
@@ -121,7 +120,7 @@ class SessionServiceTest {
         SessionRepository repository = Mockito.mock(SessionRepository.class);
         UUID playerUuid = UUID.randomUUID();
         byte[] ipHash = {1, 2, 3};
-        Mockito.when(repository.save(Mockito.any())).thenReturn(CompletableFuture.completedFuture(null));
+        Mockito.when(repository.saveForDuration(Mockito.any())).thenReturn(CompletableFuture.completedFuture(null));
         Mockito.when(repository.findSavedSessionIdsByAccount(7L)).thenReturn(CompletableFuture.completedFuture(Set.of()));
         Mockito.when(repository.revokeSavedSessionsByAccount(Mockito.eq(7L), Mockito.any()))
                 .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("db down")));
@@ -216,7 +215,7 @@ class SessionServiceTest {
 
         assertEquals(passwordChangedAt, service.onlineCredentialTime(playerUuid));
         service.extendActiveSessions(List.of(playerUuid)).join();
-        Mockito.verify(repository, Mockito.never()).extendActive(Mockito.any(), Mockito.any());
+        Mockito.verify(repository, Mockito.never()).extendActiveForDuration(Mockito.any(), Mockito.anyLong());
     }
 
     @Test
@@ -239,7 +238,7 @@ class SessionServiceTest {
     @Test
     void runtimeTimeoutAffectsNewSessionsImmediately() {
         SessionRepository repository = Mockito.mock(SessionRepository.class);
-        Mockito.when(repository.save(Mockito.any())).thenReturn(CompletableFuture.completedFuture(null));
+        Mockito.when(repository.saveForDuration(Mockito.any())).thenReturn(CompletableFuture.completedFuture(null));
         Mockito.when(repository.findSavedSessionIds(Mockito.any())).thenReturn(CompletableFuture.completedFuture(Set.of()));
         SessionService service = new SessionService(repository, true, true, 30, false);
 
@@ -255,7 +254,7 @@ class SessionServiceTest {
     @Test
     void extendingPersistentSessionsMovesExpiryToNowPlusTimeout() {
         SessionRepository repository = Mockito.mock(SessionRepository.class);
-        Mockito.when(repository.extendActive(Mockito.any(), Mockito.any()))
+        Mockito.when(repository.extendActiveForDuration(Mockito.any(), Mockito.anyLong()))
                 .thenReturn(CompletableFuture.completedFuture(null));
         SessionService service = new SessionService(repository, true, true, 600, true);
         service.setExtendWhileOnline(true);
@@ -263,13 +262,9 @@ class SessionServiceTest {
 
         Session active = Session.create(1L, playerUuid, "server", 600);
         service.bind(active);
-        Instant before = Instant.now();
         service.extendActiveSessions(List.of(playerUuid)).join();
 
-        ArgumentCaptor<Instant> expiry = ArgumentCaptor.forClass(Instant.class);
-        Mockito.verify(repository).extendActive(Mockito.eq(List.of(active.getId())), expiry.capture());
-        assertFalse(expiry.getValue().isBefore(before.plusSeconds(600)));
-        assertTrue(expiry.getValue().isBefore(Instant.now().plusSeconds(601)));
+        Mockito.verify(repository).extendActiveForDuration(List.of(active.getId()), 600);
     }
 
     @Test
@@ -281,7 +276,7 @@ class SessionServiceTest {
         service.setExtendWhileOnline(true);
         service.extendActiveSessions(List.of()).join();
 
-        Mockito.verify(repository, Mockito.never()).extendActive(Mockito.any(), Mockito.any());
+        Mockito.verify(repository, Mockito.never()).extendActiveForDuration(Mockito.any(), Mockito.anyLong());
     }
 
     @Test
@@ -300,7 +295,7 @@ class SessionServiceTest {
 
         service.revokeActiveSessionForPlayer(playerUuid).join();
         assertFalse(service.isValidActiveSession(playerUuid).join());
-        Mockito.verify(repository, Mockito.never()).extendActive(Mockito.any(), Mockito.any());
+        Mockito.verify(repository, Mockito.never()).extendActiveForDuration(Mockito.any(), Mockito.anyLong());
     }
 
     @Test
@@ -363,7 +358,7 @@ class SessionServiceTest {
         var earlierSave = new CompletableFuture<Void>();
         var discovery = new CompletableFuture<Set<UUID>>();
         var saved = new ArrayList<UUID>();
-        Mockito.when(repository.save(Mockito.any())).thenAnswer(invocation -> {
+        Mockito.when(repository.saveForDuration(Mockito.any())).thenAnswer(invocation -> {
             Session session = invocation.getArgument(0);
             saved.add(session.getId());
             return saved.size() == 1 ? earlierSave : CompletableFuture.completedFuture(null);
@@ -394,7 +389,7 @@ class SessionServiceTest {
         var repository = Mockito.mock(SessionRepository.class);
         var uuid = UUID.randomUUID();
         var pendingSave = new CompletableFuture<Void>();
-        Mockito.when(repository.save(Mockito.any())).thenReturn(pendingSave);
+        Mockito.when(repository.saveForDuration(Mockito.any())).thenReturn(pendingSave);
         Mockito.when(repository.findSavedSessionIds(uuid))
                 .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("db down")));
         Mockito.when(repository.revokeSavedSessions(Mockito.eq(uuid), Mockito.anySet()))
@@ -416,7 +411,7 @@ class SessionServiceTest {
         var repository = Mockito.mock(SessionRepository.class);
         var uuid = UUID.randomUUID();
         byte[] ip = {1, 2, 3};
-        Mockito.when(repository.save(Mockito.any())).thenReturn(CompletableFuture.completedFuture(null));
+        Mockito.when(repository.saveForDuration(Mockito.any())).thenReturn(CompletableFuture.completedFuture(null));
         Mockito.when(repository.findSavedSessionIds(uuid)).thenReturn(CompletableFuture.completedFuture(Set.of()));
         Mockito.when(repository.findSavedSessionIdsByAccount(1L)).thenReturn(CompletableFuture.completedFuture(Set.of()));
         Mockito.when(repository.revokeSavedSessions(Mockito.eq(uuid), Mockito.anySet()))
@@ -427,12 +422,12 @@ class SessionServiceTest {
         persistent.revokeActiveSessionForPlayer(uuid).join();
 
         assertNull(persistent.createSession(1L, uuid, ip, "server", Instant.now(), staleGen).join());
-        Mockito.verify(repository, Mockito.never()).save(Mockito.any());
+        Mockito.verify(repository, Mockito.never()).saveForDuration(Mockito.any());
 
         Object freshGen = persistent.currentOperationGeneration(uuid);
         Session saved = persistent.createSession(1L, uuid, ip, "server", Instant.now(), freshGen).join();
         assertNotNull(saved);
-        Mockito.verify(repository, Mockito.times(1)).save(Mockito.argThat(s -> s.getId().equals(saved.getId())));
+        Mockito.verify(repository, Mockito.times(1)).saveForDuration(Mockito.argThat(s -> s.getId().equals(saved.getId())));
 
         // Same invariant holds for non-persistent (in-memory) sessions.
         var volatileService = new SessionService(repository, true, false, 300, true);
@@ -453,7 +448,7 @@ class SessionServiceTest {
         byte[] ip = {1, 2, 3};
         var inFlightSave = new CompletableFuture<Void>();
         List<Session> savedSessions = new ArrayList<>();
-        Mockito.when(repository.save(Mockito.any())).thenAnswer(invocation -> {
+        Mockito.when(repository.saveForDuration(Mockito.any())).thenAnswer(invocation -> {
             Session s = invocation.getArgument(0);
             savedSessions.add(s);
             return savedSessions.size() == 1 ? inFlightSave : CompletableFuture.completedFuture(null);
@@ -508,8 +503,8 @@ class SessionServiceTest {
                 .thenReturn(CompletableFuture.completedFuture(Optional.of(20L)));
         Mockito.when(repository.credentialTimes(Mockito.anyCollection()))
                 .thenReturn(CompletableFuture.completedFuture(java.util.Map.of(10L, t1, 20L, t2)));
-        Mockito.when(repository.findRevokedSessionIds(Mockito.eq(List.of(remoteSession.getId()))))
-                .thenReturn(CompletableFuture.completedFuture(Set.of(remoteSession.getId())));
+        Mockito.when(repository.findSessionStates(Mockito.eq(List.of(remoteSession.getId()))))
+                .thenReturn(CompletableFuture.completedFuture(new SessionRepository.SessionStates(Set.of(remoteSession.getId()), Set.of())));
 
         var service = new SessionService(repository, true, true, 600, true);
         service.bind(remoteSession);
@@ -532,12 +527,32 @@ class SessionServiceTest {
     }
 
     @Test
+    void databaseClockDetectsPollingGapWhenLocalMonotonicClockDidNotAdvance() {
+        var repository = Mockito.mock(SessionRepository.class);
+        UUID player = UUID.randomUUID();
+        Instant credentialTime = Instant.parse("2026-01-01T10:00:00Z");
+        Instant databaseTime = Instant.parse("2026-01-01T11:00:00Z");
+        Session session = Session.create(10L, player, new byte[]{1}, "server", 600).withCredentials(credentialTime, 0);
+        Mockito.when(repository.credentialTimes(Mockito.anyCollection()))
+                .thenReturn(CompletableFuture.completedFuture(java.util.Map.of(10L, credentialTime)));
+        Mockito.when(repository.findSessionStates(Mockito.anyCollection())).thenReturn(
+                CompletableFuture.completedFuture(new SessionRepository.SessionStates(Set.of(), Set.of(), databaseTime)),
+                CompletableFuture.completedFuture(new SessionRepository.SessionStates(Set.of(), Set.of(session.getId()), databaseTime.plusSeconds(301))));
+        var service = new SessionService(repository, true, true, 600, true);
+        service.bind(session);
+        List<Session> stale = new ArrayList<>();
+        service.checkOnlineCredentials(stale::add).join();
+        service.checkOnlineCredentials(stale::add).join();
+        assertEquals(List.of(session), stale);
+    }
+
+    @Test
     void accountScopedRevocationAndDeferredRetryDoNotAffectRecreatedAccountWithSameUuid() {
         var repository = Mockito.mock(SessionRepository.class);
         UUID sharedUuid = UUID.randomUUID();
         byte[] ip = {1, 2, 3};
         var discovery1 = new CompletableFuture<Set<UUID>>();
-        Mockito.when(repository.save(Mockito.any())).thenReturn(CompletableFuture.completedFuture(null));
+        Mockito.when(repository.saveForDuration(Mockito.any())).thenReturn(CompletableFuture.completedFuture(null));
         Mockito.when(repository.findSavedSessionIdsByAccount(1L)).thenReturn(discovery1);
         Mockito.when(repository.findSavedSessionIdsByAccount(2L)).thenReturn(CompletableFuture.completedFuture(Set.of()));
         Mockito.when(repository.revokeSavedSessionsByAccount(Mockito.eq(1L), Mockito.anySet()))

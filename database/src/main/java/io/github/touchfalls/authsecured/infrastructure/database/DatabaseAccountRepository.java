@@ -160,8 +160,9 @@ public class DatabaseAccountRepository implements AccountRepository {
                         if (update.executeUpdate() == 0) return new PasswordUpdate(false, false);
                     }
                     try (PreparedStatement revoke = conn.prepareStatement(
-                            "UPDATE sessions SET revoked_at = ? WHERE account_id = ? AND revoked_at IS NULL")) {
-                        revoke.setObject(1, DatabaseTasks.timestamp(postgres, now));
+                            "UPDATE sessions SET revoked_at = " + (postgres ? "COALESCE(?, clock_timestamp())" : "?")
+                                    + " WHERE account_id = ? AND revoked_at IS NULL")) {
+                        revoke.setObject(1, postgres ? null : DatabaseTasks.timestamp(false, now));
                         revoke.setLong(2, accountId);
                         revoke.executeUpdate();
                     }

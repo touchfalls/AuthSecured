@@ -11,7 +11,9 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 public interface SessionRepository {
+    long REVOKED_RETENTION_SECONDS = 300;
     CompletableFuture<Void> save(Session session);
+    default CompletableFuture<Void> saveForDuration(Session session) { return save(session); }
     CompletableFuture<Optional<Session>> findActiveByPlayerUuid(UUID playerUuid);
 
     /**
@@ -37,16 +39,19 @@ public interface SessionRepository {
     /** Recheck a candidate after asynchronous restore work and before granting access. */
     CompletableFuture<Boolean> isRestorable(Session session);
 
-    /** Returns the subset of {@code sessionIds} that have already been revoked in storage. */
-    default CompletableFuture<Set<UUID>> findRevokedSessionIds(Collection<UUID> sessionIds) {
-        return CompletableFuture.completedFuture(Set.of());
+    record SessionStates(Set<UUID> revoked, Set<UUID> missing, Instant checkedAt) {
+        public SessionStates(Set<UUID> revoked, Set<UUID> missing) { this(revoked, missing, null); }
     }
+    CompletableFuture<SessionStates> findSessionStates(Collection<UUID> sessionIds);
 
     record Summary(int count, Instant expiresAt) {}
     CompletableFuture<Summary> summary(UUID playerUuid);
 
     /** Only the session IDs in use by these connections may be renewed. */
     CompletableFuture<Void> extendActive(Collection<UUID> sessionIds, Instant expiresAt);
+    default CompletableFuture<Void> extendActiveForDuration(Collection<UUID> sessionIds, long seconds) {
+        return extendActive(sessionIds, Instant.now().plusSeconds(seconds));
+    }
     CompletableFuture<Map<Long, Instant>> credentialTimes(Collection<Long> accountIds);
     CompletableFuture<Void> deleteExpired();
 }

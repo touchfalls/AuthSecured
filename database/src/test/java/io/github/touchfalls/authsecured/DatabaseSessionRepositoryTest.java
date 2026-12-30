@@ -266,7 +266,7 @@ class DatabaseSessionRepositoryTest {
         assertEquals(Optional.of(account.getId()),
                 repository.revokeSavedSessionsByAccount(account.getId(), Set.of(active.getId(), locallyRevoked.getId())).join());
         assertEquals(Set.of(active.getId(), locallyRevoked.getId()),
-                repository.findRevokedSessionIds(List.of(active.getId(), expired.getId(), locallyRevoked.getId())).join());
+                repository.findSessionStates(List.of(active.getId(), expired.getId(), locallyRevoked.getId())).join().revoked());
 
         var service = new io.github.touchfalls.authsecured.application.SessionService(repository, true, true, 600, true);
         service.bind(active);
@@ -281,6 +281,84 @@ class DatabaseSessionRepositoryTest {
         assertTrue(stale.isEmpty());
 
         service.bind(locallyRevoked.withRevokedAt(now));
+        service.checkOnlineCredentials(stale::add).join();
+        assertTrue(stale.isEmpty());
+    }
+
+    @Test
+    void recoveryRejectsRevocationRemovedByCleanup() throws Exception {
+        UUID playerUuid = UUID.randomUUID();
+        Account account = new DatabaseAccountRepository(databaseManager).save(Account.createNew(
+                playerUuid, "RecoveryUser", "recoveryuser", "hash"), null).join();
+        Session session = Session.create(account.getId(), playerUuid, new byte[]{1}, "s1", 600)
+                .withCredentials(account.getPasswordChangedAt(), 0);
+        repository.save(session).join();
+        UUID otherUuid = UUID.randomUUID();
+        Account other = new DatabaseAccountRepository(databaseManager).save(Account.createNew(
+                otherUuid, "HealthyUser", "healthyuser", "hash"), null).join();
+        Session healthy = Session.create(other.getId(), otherUuid, new byte[]{2}, "s1", 600)
+                .withCredentials(other.getPasswordChangedAt(), 0);
+        repository.save(healthy).join();
+        var intermittent = org.mockito.Mockito.spy(repository);
+        org.mockito.Mockito.doReturn(java.util.concurrent.CompletableFuture.failedFuture(new IllegalStateException("offline")))
+                .doCallRealMethod().when(intermittent).credentialTimes(org.mockito.ArgumentMatchers.anyCollection());
+        var service = new io.github.touchfalls.authsecured.application.SessionService(intermittent, true, true, 600, true);
+        service.bind(session);
+        service.bind(healthy);
+        List<Session> stale = new java.util.ArrayList<>();
+        assertThrows(java.util.concurrent.CompletionException.class, () -> service.checkOnlineCredentials(stale::add).join());
+
+        repository.revokeSavedSessionsByAccount(account.getId(), Set.of(session.getId())).join();
+        try (Connection conn = databaseManager.getDataSource().getConnection();
+             var statement = conn.prepareStatement("UPDATE sessions SET revoked_at = ? WHERE id = ?")) {
+            statement.setString(1, Instant.now().minusSeconds(600).toString());
+            statement.setString(2, session.getId().toString());
+            statement.executeUpdate();
+        }
+        repository.deleteExpired().join();
+        assertTrue(repository.findSessionStates(List.of(session.getId())).join().revoked().isEmpty());
+        service.checkOnlineCredentials(stale::add).join();
+        assertEquals(List.of(session), stale);
+
+        // A stalled server can miss the retention window without a failed query.
+        var stalled = new io.github.touchfalls.authsecured.application.SessionService(repository, true, true, 600, true);
+        stalled.bind(session);
+        var lastCheck = stalled.getClass().getDeclaredField("lastCredentialCheckNanos");
+        lastCheck.setAccessible(true);
+        lastCheck.setLong(stalled, System.nanoTime() - java.util.concurrent.TimeUnit.MINUTES.toNanos(6));
+        stale.clear();
+        stalled.checkOnlineCredentials(stale::add).join();
+        assertEquals(List.of(session), stale);
+    }
+
+    @Test
+    void recoveryKeepsSessionsAlreadyKnownToHaveExpired() {
+        UUID playerUuid = UUID.randomUUID();
+        Account account = new DatabaseAccountRepository(databaseManager).save(Account.createNew(
+                playerUuid, "ExpiredUser", "expireduser", "hash"), null).join();
+        Session session = Session.create(account.getId(), playerUuid, new byte[]{1}, "s1", -60)
+                .withCredentials(account.getPasswordChangedAt(), 0);
+        repository.save(session).join();
+
+        var intermittent = org.mockito.Mockito.spy(repository);
+        var service = new io.github.touchfalls.authsecured.application.SessionService(intermittent, true, true, 600, true);
+        service.bind(session);
+        List<Session> stale = new java.util.ArrayList<>();
+        service.checkOnlineCredentials(stale::add).join();
+        repository.deleteExpired().join();
+        service.checkOnlineCredentials(stale::add).join();
+        assertTrue(stale.isEmpty());
+
+        var unobserved = new io.github.touchfalls.authsecured.application.SessionService(repository, true, true, 600, true);
+        unobserved.bind(session);
+        List<Session> rejected = new java.util.ArrayList<>();
+        unobserved.checkOnlineCredentials(rejected::add).join();
+        unobserved.checkOnlineCredentials(rejected::add).join();
+        assertEquals(List.of(session, session), rejected);
+
+        org.mockito.Mockito.doReturn(java.util.concurrent.CompletableFuture.failedFuture(new IllegalStateException("offline")))
+                .doCallRealMethod().when(intermittent).credentialTimes(org.mockito.ArgumentMatchers.anyCollection());
+        assertThrows(java.util.concurrent.CompletionException.class, () -> service.checkOnlineCredentials(stale::add).join());
         service.checkOnlineCredentials(stale::add).join();
         assertTrue(stale.isEmpty());
     }
@@ -358,6 +436,6 @@ class DatabaseSessionRepositoryTest {
         repository.deleteExpired().join();
 
         assertEquals(Set.of(recentRevoked.getId()),
-                repository.findRevokedSessionIds(List.of(recentRevoked.getId(), oldRevoked.getId(), expired.getId())).join());
+                repository.findSessionStates(List.of(recentRevoked.getId(), oldRevoked.getId(), expired.getId())).join().revoked());
     }
 }

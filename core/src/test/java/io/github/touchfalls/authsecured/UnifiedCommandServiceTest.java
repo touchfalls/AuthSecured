@@ -838,7 +838,7 @@ class UnifiedCommandServiceTest {
         when(passwordService.verifyPasswordAsync(any(), eq("hash"))).thenReturn(slowArgon2, CompletableFuture.completedFuture(true));
         when(security.logLoginAttempt(any(), any(), anyBoolean(), anyString())).thenReturn(CompletableFuture.completedFuture(null));
         when(security.logSecurityEvent(any(), any(), any(), anyString())).thenReturn(CompletableFuture.completedFuture(null));
-        when(sessionRepo.save(any())).thenReturn(CompletableFuture.completedFuture(null));
+        when(sessionRepo.saveForDuration(any())).thenReturn(CompletableFuture.completedFuture(null));
         when(sessionRepo.findSavedSessionIds(uuid)).thenReturn(CompletableFuture.completedFuture(java.util.Set.of()));
         when(sessionRepo.findSavedSessionIdsByAccount(42L)).thenReturn(CompletableFuture.completedFuture(java.util.Set.of()));
         when(sessionRepo.revokeSavedSessions(eq(uuid), anySet())).thenReturn(CompletableFuture.completedFuture(java.util.Optional.empty()));
@@ -856,13 +856,13 @@ class UnifiedCommandServiceTest {
         slowArgon2.complete(true);
         login1.join();
         assertFalse(authenticated.get());
-        verify(sessionRepo, never()).save(any());
+        verify(sessionRepo, never()).saveForDuration(any());
         verify(accountRepo, never()).resetFailedAttemptsAtomic(any(), any(), any());
 
         // A new login #2 started AFTER logout gets a fresh operation generation and saves its session.
         executor.executeLogin(uuid, "Steve", "Pass123456!".toCharArray(), "127.0.0.1").join();
         assertTrue(authenticated.get());
-        verify(sessionRepo, times(1)).save(any());
+        verify(sessionRepo, times(1)).saveForDuration(any());
     }
 
     @Test
@@ -937,8 +937,8 @@ class UnifiedCommandServiceTest {
                 .thenAnswer(ignored -> sessions.revokeActiveSessionForPlayer(uuid).thenApply(id -> null));
         when(repository.credentialTimes(anyCollection()))
                 .thenReturn(CompletableFuture.completedFuture(java.util.Map.of(7L, pwTime)));
-        when(repository.findRevokedSessionIds(anyCollection()))
-                .thenReturn(CompletableFuture.completedFuture(java.util.Set.of(restored.getId())));
+        when(repository.findSessionStates(anyCollection()))
+                .thenReturn(CompletableFuture.completedFuture(new io.github.touchfalls.authsecured.ports.SessionRepository.SessionStates(java.util.Set.of(restored.getId()), java.util.Set.of())));
 
         commandExecutor.restoreOnJoin(uuid, "Steve", new byte[]{1}, Runnable::run);
         assertTrue(authenticated.get());
