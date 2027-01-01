@@ -11,7 +11,7 @@ dependencies {
     implementation("org.xerial:sqlite-jdbc:3.53.4.0")
     implementation("org.flywaydb:flyway-core:13.12.1")
     implementation("org.flywaydb:flyway-database-postgresql:13.12.1")
-    implementation("redis.clients:jedis:5.2.0")
+    implementation("redis.clients:jedis:8.1.0")
     // slf4j-api is not imported directly here; HikariCP and Jedis already pull it in transitively.
 
     testImplementation("org.bouncycastle:bcprov-jdk18on:1.86")
